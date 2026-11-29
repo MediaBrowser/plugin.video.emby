@@ -258,3 +258,12 @@ def get_Query(CacheId):
         Cache = Query[CacheId][1] # QueryParams
         Cache['listings'] = ItemsListings
         return Cache
+
+def remove_ProgressQuery(ServerId):
+    with utils.SafeLock(CacheLock):
+        for QueryName in ("Unwatched", "NextUp", "Resume", "Inprogress"):
+            for CacheId in tuple(Query):
+                CacheParts = CacheId.split(";")
+
+                if len(CacheParts) > 3 and CacheParts[1] == QueryName and CacheParts[3] == ServerId:
+                    del Query[CacheId]

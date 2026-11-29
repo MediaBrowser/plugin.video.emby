@@ -226,6 +226,7 @@ theme_priority = "audio"
 theme_ThemeBySkipIntro = False
 theme_ThemeByContent = False
 theme_ThemeByContentDuration = 20
+theme_volume = 65
 trailer_remote_options = {}
 trailer_playback = 2
 trailer_local_folder = True
@@ -1329,7 +1330,7 @@ def InitSettings():
     load_settings_int('theme_fade_in')
     load_settings_int('theme_fade_out')
     load_settings_int('theme_delay')
-    load_settings_int('theme_ThemeByContentDuration')
+    load_settings_int('theme_volume')
     load_settings_int('trailer_playback')
     load_settings_bool('theme_ThemeBySkipIntro')
     load_settings_bool('theme_ThemeByContent')
@@ -1805,9 +1806,9 @@ def set_EmbyId_ServerId_by_Fake_KodiId(EmbyId, ServerId): # Maximum value is 214
 
 def get_EmbyId_ServerId_by_Fake_KodiId(KodiId):
     KodiId = int(KodiId)
-    ServerIndex = KodiId // 100000000
+    ServerNumber = KodiId // 100000000
 
-    if not ServerIndex: # not an EmbyId
+    if ServerNumber <= 0: # not an EmbyId
         return 0, ""
 
     Remain = KodiId % 100000000
@@ -1818,9 +1819,8 @@ def get_EmbyId_ServerId_by_Fake_KodiId(KodiId):
         FakeNumberKey = MappingIdsListKeys[FakeNumberKey - 1]
         EmbyId = int(f"{MappingIds[FakeNumberKey]}{EmbyId}")
 
-    ServerId = EmbyServerIds[ServerIndex - 1]
+    ServerId = EmbyServerIds[ServerNumber - 1]
     return EmbyId, ServerId
-
 
 def get_digits(Text):
     Temp = ''.join(i for i in Text if i.isdigit())

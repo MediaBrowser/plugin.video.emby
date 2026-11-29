@@ -121,6 +121,7 @@ def CacheAllEntries(urls, WorkerName):
         EmbyID = Data[1]
         ImageIndex = Data[2]
         ImageTag = Data[4]
+        Filename = Data[6]
 
         if Data[3] not in EmbyArtworkIDs:
             if utils.DebugLog: xbmc.log(f"EMBY.helper.artworkcache (DEBUG): Artwork cache: Invalid (EmbyArtworkIDs) item found {url[0]}", 2) # LOGWARNING
@@ -140,7 +141,8 @@ def CacheAllEntries(urls, WorkerName):
             else:
                 OverlayText = ""
 
-            ImageBinary, _, _ = utils.image_overlay(ImageTag, ServerId, EmbyID, ImageType, ImageIndex, OverlayText)
+            _, Format = utils.get_MimeType(Filename)
+            ImageBinary, _, _ = utils.image_overlay(ImageTag, ServerId, EmbyID, ImageType, ImageIndex, OverlayText, Format)
             Width, Height, ImageFormat = get_image_metadata(ImageBinary, Hash)
             cachedUrl = f"{Hash[0]}/{Hash}.{ImageFormat}"
             utils.mkDir(f"{utils.FolderUserdataThumbnails}{Hash[0]}")

@@ -1822,6 +1822,26 @@
                 </setting>
             </group>
             <group id="5" label="33410">
+                <setting id="theme_volume" type="integer" label="33825" help="">
+                    <level>3</level>
+                    <default>65</default>
+                    <constraints>
+                        <minimum>1</minimum>
+                        <step>1</step>
+                        <maximum>100</maximum>
+                    </constraints>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                    </control>
+                    <dependencies>
+                        <dependency type="enable">
+                            <or>
+                                <condition operator="is" setting="theme_enable_audio">true</condition>
+                                <condition operator="is" setting="theme_enable_video">true</condition>
+                            </or>
+                        </dependency>
+                    </dependencies>
+                </setting>
                 <setting id="theme_download" label="33814" type="action" help="33815">
                     <data>NotifyAll(plugin.service.emby-next-gen,themedownload)</data>
                     <level>3</level>

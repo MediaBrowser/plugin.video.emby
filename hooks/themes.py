@@ -7,6 +7,8 @@ import xbmcvfs
 from helper import utils, player, queue, playerops, copy
 from emby import listitem, metadata
 from database import dbio
+
+VolumeRestore = -1
 VolumeFade = player.Volume
 VolumeFadeInInterrupt = -1
 ThemeQueue = queue.Queue()
@@ -81,6 +83,7 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
     global VolumeFade
     global VolumeFadeInInterrupt
     global FocusOld
+    global VolumeRestore
     ThemeLoading = {"PlayerId": -1, "KodiParentId": 0, "KodiParentType": "", "KodiId": 0, "KodiType": "", "EndTimeTicks": 0, "EmbyId": 0, "MediaSourceId": "", "Runtime": 0}
     EmbyId = ""
     ServerId = ""
@@ -248,8 +251,6 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
                 ThemeLoading["LastPlayed"] = ""
 
     if 'ListItem' in ThemeItem and ThemeItem['ListItem']:
-        VolumeOld = player.Volume
-
         if TerminateTheme:
             return
 
@@ -261,11 +262,17 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
                 FocusOld = ()
                 return
 
+            VolumeOld = player.Volume
+            VolumeRestore = VolumeOld
+            ThemeVolume = utils.theme_volume
+            VolumeFadeInInterrupt = -1
+
             if utils.theme_fade_in:
                 VolumeFade = 0
                 xbmc.executebuiltin("SetVolume(0)", False)
             else:
-                VolumeFade = VolumeOld
+                VolumeFade = ThemeVolume
+                xbmc.executebuiltin(f"SetVolume({ThemeVolume})", False)
 
             player.PlayItem = (ThemeLoading["KodiId"], ThemeLoading["KodiType"])
 
@@ -294,7 +301,7 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
                     "PlaySessionId": PlaySessionId,
                     "PositionTicks": StartTimeTicks,
                     "RunTimeTicks": Runtime * 10000000,
-                    "VolumeLevel": player.Volume,
+                    "VolumeLevel": ThemeVolume,
                     "PlaybackRate": playerops.PlaybackRate[PlayerId],
                     "Shuffle": playerops.Shuffled[PlayerId],
                     "RepeatMode": playerops.RepeatMode[PlayerId],
@@ -323,7 +330,6 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
 
             if not playerops.Play(False, ThemeItem['KodiFullPath'], ThemeItem['ListItem'], True, True):
                 player.VideoPlayback = "READY"
-                xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
 
                 if player.PlayItem == (ThemeLoading["KodiId"], ThemeLoading["KodiType"]):
                     player.PlayItem = (0, "")
@@ -342,7 +348,6 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
                     player.Theme["EndTimeTicks"] = EndTimeTicks
 
             if Abort:
-                xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
                 clear_theme(True)
                 FocusOld = ()
                 return
@@ -353,24 +358,24 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
 
         # Fade volume
         if utils.theme_fade_in:
-            while VolumeFade != VolumeOld:
+            while VolumeFade != ThemeVolume:
                 if TerminateTheme:
-                    VolumeFadeInInterrupt = VolumeOld
+                    VolumeFadeInInterrupt = ThemeVolume
                     break
 
-                VolumeFade += 1
+                if VolumeFade < ThemeVolume:
+                    VolumeFade += 1
+                else:
+                    VolumeFade -= 1
+
                 xbmc.executebuiltin(f"SetVolume({VolumeFade})", False)
 
                 if not check_ThemePlaying() or utils.sleep(utils.theme_fade_in):
-                    xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
-                    VolumeFade = VolumeOld
                     clear_theme(True)
                     break
 
-            if VolumeFade == VolumeOld:
+            if VolumeFade == ThemeVolume:
                 VolumeFadeInInterrupt = -1
-
-            player.Volume = VolumeOld
 
 def get_FocusKey():
     ControlId = xbmc.getInfoLabel("System.CurrentControlID")
@@ -397,31 +402,20 @@ def reset_Focus():
 def PlaybackStop():
     global VolumeFade
     global VolumeFadeInInterrupt
+    global VolumeRestore
+
+    if VolumeRestore != -1:
+        VolumeOld = VolumeRestore
+    else:
+        VolumeOld = player.Volume
 
     # No theme played or theme already ended
     if not player.Theme["KodiId"] or not player.PlayItem[0]:
-        if VolumeFadeInInterrupt != -1:
-            VolumeOld = VolumeFadeInInterrupt
-            xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
-            VolumeFade = VolumeOld
-            player.Volume = VolumeOld
-            VolumeFadeInInterrupt = -1
-
-        if player.Theme["KodiId"]:
-            clear_theme(True)
-
+        clear_theme(True)
         return True
 
     EndTimeTicksBackup = player.Theme["EndTimeTicks"]
     player.Theme["EndTimeTicks"] = 0
-
-    if VolumeFadeInInterrupt == -1:
-        VolumeOld = player.Volume
-
-        if utils.theme_fade_out:
-            VolumeFade = VolumeOld
-    else:
-        VolumeOld = VolumeFadeInInterrupt
 
     if utils.theme_fade_out:
         while VolumeFade:
@@ -429,60 +423,41 @@ def PlaybackStop():
             xbmc.executebuiltin(f"SetVolume({VolumeFade})", False)
 
             if not check_ThemePlaying() or utils.sleep(utils.theme_fade_out):
-                xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
-                player.Volume = VolumeOld
-                VolumeFade = VolumeOld
-                VolumeFadeInInterrupt = -1
                 clear_theme(True)
                 return False
 
             if TerminateTheme:
-                player.Volume = VolumeOld
-                VolumeFadeInInterrupt = VolumeOld
+                VolumeFadeInInterrupt = utils.theme_volume
                 player.Theme["EndTimeTicks"] = EndTimeTicksBackup
                 return False
 
     playerops.Stop(False, True)
     playerops.wait_Stopped()
-    clear_theme(True)
 
     if utils.theme_fade_out:
         utils.sleep(0.5) # Kodi needs time until playback actually stopped, monitor notifications are not accurate
-        xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
-    elif VolumeFadeInInterrupt != -1:
-        xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
 
-    VolumeFade = VolumeOld
-    player.Volume = VolumeOld
-    VolumeFadeInInterrupt = -1
+    clear_theme(True)
     return True
 
 def restore_Volume():
     global VolumeFadeInInterrupt
     global VolumeFade
 
-    if VolumeFadeInInterrupt == -1:
-        if not utils.theme_fade_in:
-            return
+    VolumeTheme = utils.theme_volume
 
-        VolumeOld = player.Volume
-        VolumeFade = VolumeOld
-    else:
-        VolumeOld = VolumeFadeInInterrupt
+    if not utils.theme_fade_in:
+        xbmc.executebuiltin(f"SetVolume({VolumeTheme})", False)
+        VolumeFade = VolumeTheme
+        VolumeFadeInInterrupt = -1
+        return
 
-        if not utils.theme_fade_in:
-            xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
-            VolumeFade = VolumeOld
-            player.Volume = VolumeOld
-            VolumeFadeInInterrupt = -1
-            return
-
-    while VolumeFade != VolumeOld:
+    while VolumeFade != VolumeTheme:
         if TerminateRestore:
-            VolumeFadeInInterrupt = VolumeOld
+            VolumeFadeInInterrupt = VolumeTheme
             break
 
-        if VolumeFade < VolumeOld:
+        if VolumeFade < VolumeTheme:
             VolumeFade += 1
         else:
             VolumeFade -= 1
@@ -490,14 +465,12 @@ def restore_Volume():
         xbmc.executebuiltin(f"SetVolume({VolumeFade})", False)
 
         if not check_ThemePlaying() or utils.sleep(utils.theme_fade_in):
-            xbmc.executebuiltin(f"SetVolume({VolumeOld})", False)
-            VolumeFade = VolumeOld
+            xbmc.executebuiltin(f"SetVolume({VolumeTheme})", False)
+            VolumeFade = VolumeTheme
             break
 
-    if VolumeFade == VolumeOld:
+    if VolumeFade == VolumeTheme:
         VolumeFadeInInterrupt = -1
-
-    player.Volume = VolumeOld
 
 def check_ThemePlaying():
     if not player.PlayItem[0] or player.PlayItem[0] != player.Theme["KodiId"] or player.PlayItem[1] != player.Theme["KodiType"] or player.VideoPlayback not in ("THEME", "THEMEINIT") or player.Trailers:
@@ -608,14 +581,22 @@ def PositionTracker():
     if utils.DebugLog: xbmc.log("EMBY.monitor.themes: THREAD: ---<[ position tracker ]", 1) # LOGDEBUG
 
 def clear_theme(RestoreProgress):
+    global VolumeRestore
+    global VolumeFade
+    global VolumeFadeInInterrupt
+
     with utils.SafeLock(ThemeUpdate):
-        if player.Theme["PlayerId"] == -1:
-            return
+        if player.Theme["PlayerId"] != -1:
+            if RestoreProgress:
+                restore_progress()
 
-        if RestoreProgress:
-            restore_progress()
+            player.Theme = {"PlayerId": -1, "KodiParentId": 0, "KodiParentType": "", "KodiId": 0, "KodiType": "", "EndTimeTicks": 0, "EmbyId": 0, "MediaSourceId": "", "Runtime": 0}
 
-        player.Theme = {"PlayerId": -1, "KodiParentId": 0, "KodiParentType": "", "KodiId": 0, "KodiType": "", "EndTimeTicks": 0, "EmbyId": 0, "MediaSourceId": "", "Runtime": 0}
+    if VolumeRestore != -1:
+        xbmc.executebuiltin(f"SetVolume({VolumeRestore})", False)
+        VolumeFade = VolumeRestore
+        VolumeRestore = -1
+        VolumeFadeInInterrupt = -1
 
 def monitor_Themes():
     if utils.DebugLog: xbmc.log("EMBY.hooks.themes: THREAD: --->[ Monitor themes ]", 1) # LOGDEBUG

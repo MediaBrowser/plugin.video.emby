@@ -1,3 +1,13 @@
+12.5.3
+=============
+add theme volume adjustment
+fix progress bug for native pvr content
+fix transperency (clearlogo, clearart, discart)
+fix progress issue for dynamic nodes
+fix livetv Emby server 4.11.0.19+ incompatibility
+
+
+
 12.5.2
 =============
 adjust default paging limits

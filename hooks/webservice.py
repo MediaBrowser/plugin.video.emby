@@ -775,10 +775,13 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
 
         Selection = []
 
-        for MediaSource in MetaData['MediaSources']:
-            Selection.append(f"{MediaSource[0]['Name']} - {utils.SizeToText(float(MediaSource[0]['Size']))} - {MediaSource[0]['Path']}")
+        if player.VideoPlayback not in ("THEME", "THEMEINIT"):
+            for MediaSource in MetaData['MediaSources']:
+                Selection.append(f"{MediaSource[0]['Name']} - {utils.SizeToText(float(MediaSource[0]['Size']))} - {MediaSource[0]['Path']}")
 
-        MetaData['SelectionIndexMediaSource'] = utils.Dialog.select(utils.Translate(33453), Selection)
+            MetaData['SelectionIndexMediaSource'] = utils.Dialog.select(utils.Translate(33453), Selection)
+        else:
+            MetaData['SelectionIndexMediaSource'] = 0
 
         if MetaData['SelectionIndexMediaSource'] == -1: # Cancel
             set_DelayedContent(MetaData['ETag'], get_MediaHandler(MetaData['Payload']), 1, MetaData['KodiId'])
