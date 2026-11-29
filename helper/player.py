@@ -93,7 +93,7 @@ def PlayerCommands():
                 if utils.DebugLog: xbmc.log(f"EMBY.helper.player (DEBUG): [ onSeek ] {EventData}", 1) # LOGDEBUG
                 set_PlayerId(EventData)
 
-                if not PlayingItem["EmbySessionData"]:
+                if not PlayingItem["EmbyServer"] or not PlayingItem["EmbySessionData"]:
                     playerops.RemoteCommand(None, None, "seek")
                     continue
 
@@ -188,7 +188,7 @@ def PlayerCommands():
                 EmbyId = 0
                 EmbyId, isAddonContent, isDynamic, EmbyType, MediaSources, CachedItem = find_EmbyContent(FullPath, KodiId, KodiType)
 
-                if PlayingItem["EmbySessionData"] and 'ItemId' in PlayingItem["EmbySessionData"]:
+                if PlayingItem["EmbyServer"] and PlayingItem["EmbySessionData"] and 'ItemId' in PlayingItem["EmbySessionData"]:
                     cache.update_userdata_Kodi(str(PlayingItem["EmbySessionData"]['ItemId']), PlayingItem["EmbyServer"].ServerData['ServerId'], PlayingItem["EmbySessionData"]['PositionTicks'] / 10000000.0, utils.currenttime(), None, PlayingItem["EmbySessionData"]['RunTimeTicks'] / 10000000.0, None)
 
                 # native content
@@ -622,7 +622,7 @@ def PlayerCommands():
                 # {"player":{"playerid":1},"property":{"currentaudiostream":{"bitrate":0,"channels":2,"codec":"AAC-LC 2.0","index":0,"isdefault":true,"isimpaired":false,"isoriginal":false,"language":"","name":""}}}
                 # {'player': {'playerid': -1}, 'property': {'currentsubtitle': {'codec': '', 'index': 10, 'isdefault': False, 'isforced': False, 'isimpaired': False, 'language': 'de', 'name': '3 (External)'}}}
 
-                if not PlayingItem["EmbySessionData"]:
+                if not PlayingItem["EmbyServer"] or not PlayingItem["EmbySessionData"]:
                     continue
 
                 EventData = json.loads(Commands[1])
@@ -661,7 +661,7 @@ def PlayerCommands():
                     TrackerPaused = True
                     PlaylistEmby[playerops.PlayerId] = PlayingItem["EmbyServer"].API.session_progress(PlayingItem["EmbySessionData"], "ShuffleChange", PlaylistKodi[playerops.PlayerId], PlaylistEmby[playerops.PlayerId], playerops.PlaylistsPosition[playerops.PlayerId])
             elif Commands[0] == "speedchanged": # {"item":{"id":215,"type":"episode"},"player":{"playerid":1,"speed":2}}
-                if not PlayingItem["EmbySessionData"]:
+                if not PlayingItem["EmbyServer"] or not PlayingItem["EmbySessionData"]:
                     continue
 
                 EventData = json.loads(Commands[1])
@@ -674,14 +674,12 @@ def PlayerCommands():
                 playerops.PlaylistsPosition[EventData['playlistid']] = -1
                 PlaylistKodi[EventData['playlistid']] = []
 
-                if not PlayingItem["EmbySessionData"]:
+                if not PlayingItem["EmbyServer"] or not PlayingItem["EmbySessionData"]:
                     continue
 
                 TrackerPaused = True
                 PlaylistEmby[playerops.PlayerId] = PlayingItem["EmbyServer"].API.session_progress(PlayingItem["EmbySessionData"], "PlaylistItemRemove", PlaylistKodi[playerops.PlayerId], PlaylistEmby[playerops.PlayerId], playerops.PlaylistsPosition[playerops.PlayerId])
             elif Commands[0] == "remove": # '{"playlistid":1,"position":0}'
-
-
                 EventData = json.loads(Commands[1])
                 PlaylistId = EventData['playlistid']
                 Position = EventData['position']
@@ -692,7 +690,7 @@ def PlayerCommands():
                 if Position < len(PlaylistKodi[PlaylistId]):
                     del PlaylistKodi[PlaylistId][Position]
 
-                if not PlayingItem["EmbySessionData"]:
+                if not PlayingItem["EmbyServer"] or not PlayingItem["EmbySessionData"]:
                     continue
 
                 TrackerPaused = True

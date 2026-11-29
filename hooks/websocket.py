@@ -340,6 +340,7 @@ class WebSocket:
                     continue
 
                 ItemsUserData = IncomingData['Data']['UserDataList']
+                cache.remove_ProgressQuery(self.ServerData['ServerId']) # Invalidate progress query cache
 
                 # Update cache
                 for ItemData in ItemsUserData:
@@ -408,6 +409,10 @@ class WebSocket:
 
                 for ItemId in ItemsUpdated:
                     cache.remove(ItemId, self.ServerData['ServerId'])
+
+                # Invalidate progress query cache
+                if ItemsUpdated or ItemsRemoved:
+                    cache.remove_ProgressQuery(self.ServerData['ServerId'])
 
                 if utils.RemoteMode:
                     xbmc.log(f"EMBY.hooks.websocket: Emby server {self.ServerData['ServerId']}: LibraryChanged skip by RemoteMode", 1) # LOGINFO
