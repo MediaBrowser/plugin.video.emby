@@ -278,7 +278,7 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
         Item['KodiFullPath'] = f"{Item['KodiPath']}{Item['KodiFilename']}"
         return
 
-    if Container == 'bluray':
+    if Container == 'bluray' and NativeMode:
         Item['KodiPathParent'] = Item['KodiPath']
         Item['KodiPath'] += "/BDMV/"
         Item['KodiFilename'] = "index.bdmv"
@@ -311,6 +311,10 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
     else: # channels
         Item['KodiFilename'] = "unknown.ts"
         NativeMode = False
+
+    if Container == 'bluray' and not NativeMode:
+        # In addon mode Emby serves the BDMV folder as an MPEG-TS stream.
+        Item['KodiFilename'] = "index.ts"
 
     # Build path
     if NativeMode:
