@@ -576,6 +576,9 @@ def get_MimeType(Path):
     if p.endswith(".mkv"):
         return "video/x-matroska", "mkv"
 
+    if p.endswith(".iso"):
+        return "video/iso", "iso"
+
     if p.endswith(".avi"):
         return "video/x-msvideo", "avi"
 
