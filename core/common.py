@@ -292,7 +292,7 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
         return
 
     # Detect forced Nativemode
-    if Container == 'iso' or KodiPathLower.endswith(".iso"):
+    if (Container == 'iso' or KodiPathLower.endswith(".iso")) and NativeMode:
         NativeMode = True
     elif KodiPathLower.startswith("dav://") or KodiPathLower.startswith("davs://"):
         NativeMode = True
@@ -311,6 +311,9 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
     else: # channels
         Item['KodiFilename'] = "unknown.ts"
         NativeMode = False
+
+    if (Container == 'iso' or KodiPathLower.endswith(".iso")) and not NativeMode:
+        Item['KodiFilename'] = "index.iso"
 
     # Build path
     if NativeMode:
