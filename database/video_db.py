@@ -115,8 +115,8 @@ class VideoDatabase:
                     KodiFileId = DataMovie[0]
                 else:
                     return "", "", ""
-        else:
-            return "", "", ""
+            else:
+                return "", "", ""
 
         self.cursor.execute("SELECT idPath, strFilename FROM files WHERE idFile = ?", (KodiFileId,))
         DataFile = self.cursor.fetchone()
@@ -621,7 +621,7 @@ class VideoDatabase:
         return NextEpisodeInfos
 
     def get_tvshows_metadata_for_listitem(self, KodiShowId):
-        self.cursor.execute("SELECT c00, c01, c02, c05, c08, c09, c12, c13, c14, c15, userrating, duration, lastPlayed, rating, totalCount, totalSeasons, watchedCount, dateAdded, rating_type FROM tvshow_view WHERE idShow = ?", (KodiShowId,))
+        self.cursor.execute("SELECT c00, c01, c02, c05, c08, c09, c12, c13, c14, c15, userrating, duration, lastPlayed, rating, totalCount, totalSeasons, watchedCount, dateAdded, rating_type, inProgressCount FROM tvshow_view WHERE idShow = ?", (KodiShowId,))
         SeriesData = self.cursor.fetchone()
 
         if not SeriesData:
@@ -647,7 +647,14 @@ class VideoDatabase:
 
         # UniqueIds
         UniqueIds = self.get_UniqueIds(KodiShowId, "tvshow")
-        return {'KodiMetadataMediatype': "tvshow", "KodiMetadataDBID": KodiShowId, 'KodiMetadataTitle': SeriesData[0], 'KodiMetadataSeriesName': SeriesData[0], 'KodiMetadataOverview': SeriesData[1], 'KodiMetadataStatus': SeriesData[2], 'KodiMetadataPremiereDate': SeriesData[3], 'KodiMetadataGenre': SeriesData[4], 'KodiMetadataOriginalTitle': SeriesData[5], 'KodiMetadataUniqueIdLink': SeriesData[6], 'KodiMetadataMPAA': SeriesData[7], 'KodiMetadataStudioName': SeriesData[8], 'KodiMetadataSortName': SeriesData[9], 'KodiMetadataUserRating': SeriesData[10], 'KodiMetadataDuration': SeriesData[11], 'KodiMetadataLastplayed': SeriesData[12], 'KodiMetadataCommunityRating': SeriesData[13], 'KodiMetadataPath': f"videodb://tvshows/titles/{KodiShowId}/", 'KodiMetadataProperties': {'TotalEpisodes': SeriesData[14], 'TotalSeasons': SeriesData[15], 'WatchedEpisodes': SeriesData[16], 'UnWatchedEpisodes': UnWatchedEpisodes, 'IsFolder': 'true', 'IsPlayable': 'true'}, 'KodiMetadataPeople': People, 'KodiMetadataArtwork': Artwork, 'KodiMetadataDateCreated': SeriesData[17], 'KodiMetadataRatings': Ratings, 'KodiMetadataRatingType': SeriesData[18], 'KodiMetadataTags': Tags, 'KodiMetadataUniqueIds': UniqueIds}
+
+        # Playcount
+        if SeriesData[14] and int(SeriesData[14]) <= int(SeriesData[16]):
+            KodiMetadataPlaycount = 1
+        else:
+            KodiMetadataPlaycount = 0
+
+        return {'KodiMetadataMediatype': "tvshow", "KodiMetadataDBID": KodiShowId, 'KodiMetadataTitle': SeriesData[0], 'KodiMetadataSeriesName': SeriesData[0], 'KodiMetadataOverview': SeriesData[1], 'KodiMetadataStatus': SeriesData[2], 'KodiMetadataPremiereDate': SeriesData[3], 'KodiMetadataGenre': SeriesData[4], 'KodiMetadataOriginalTitle': SeriesData[5], 'KodiMetadataUniqueIdLink': SeriesData[6], 'KodiMetadataMPAA': SeriesData[7], 'KodiMetadataStudioName': SeriesData[8], 'KodiMetadataSortName': SeriesData[9], 'KodiMetadataUserRating': SeriesData[10], 'KodiMetadataDuration': SeriesData[11], 'KodiMetadataLastplayed': SeriesData[12], 'KodiMetadataCommunityRating': SeriesData[13], 'KodiMetadataPath': f"videodb://tvshows/titles/{KodiShowId}/", 'KodiMetadataProperties': {'TotalEpisodes': SeriesData[14], 'TotalSeasons': SeriesData[15], 'WatchedEpisodes': SeriesData[16], 'UnWatchedEpisodes': UnWatchedEpisodes, 'IsFolder': 'true', 'IsPlayable': 'true', 'InProgressEpisodes': SeriesData[19]}, 'KodiMetadataPeople': People, 'KodiMetadataArtwork': Artwork, 'KodiMetadataDateCreated': SeriesData[17], 'KodiMetadataRatings': Ratings, 'KodiMetadataRatingType': SeriesData[18], 'KodiMetadataTags': Tags, 'KodiMetadataUniqueIds': UniqueIds, 'KodiMetadataTotalEpisodes': SeriesData[14], 'KodiMetadataTotalSeasons': SeriesData[15], 'KodiMetadataPlaycount': KodiMetadataPlaycount}
 
     def add_link_movie_tvshow(self, KodiMovieId, KodiShowId):
         self.cursor.execute("INSERT OR REPLACE INTO movielinktvshow(idMovie, idShow) VALUES (?, ?)", (KodiMovieId, KodiShowId))
@@ -737,7 +744,7 @@ class VideoDatabase:
         return SubcontentKodiIds
 
     def get_season_metadata_for_listitem(self, KodiSeasonId):
-        self.cursor.execute("SELECT season, name, userrating, showTitle, plot, premiered, genre, studio, mpaa, aired, idShow, episodes, playCount FROM season_view WHERE idSeason = ?", (KodiSeasonId,))
+        self.cursor.execute("SELECT season, name, userrating, showTitle, plot, premiered, genre, studio, mpaa, aired, idShow, episodes, playCount, inProgressCount FROM season_view WHERE idSeason = ?", (KodiSeasonId,))
         SeasonData = self.cursor.fetchone()
 
         if not SeasonData:
@@ -754,7 +761,14 @@ class VideoDatabase:
         Artwork = self.common_db.get_artwork(KodiSeasonId, "season", "")
         Artwork.update(self.common_db.get_artwork(SeasonData[10], "tvshow", "tvshow."))
         People = self.get_people_artwork(KodiSeasonId, "season")
-        return {'KodiMetadataMediatype': "season", "KodiMetadataDBID": KodiSeasonId, 'KodiMetadataParentIndexNumber': SeasonData[0], 'KodiMetadataTitle': SeasonData[1], 'KodiMetadataUserRating': SeasonData[2], 'KodiMetadataSeriesName': SeasonData[3], 'KodiMetadataOverview': SeasonData[4], 'KodiMetadataPremiereDate': SeasonData[5], 'KodiMetadataGenre': SeasonData[6], 'KodiMetadataStudioName': SeasonData[7], 'KodiMetadataMPAA': SeasonData[8], 'KodiMetadataFirstaired': SeasonData[9], 'KodiMetadataPath': f"videodb://tvshows/titles/{SeasonData[10]}/{SeasonData[0]}/", 'KodiMetadataProperties': {'TVShowDBID': SeasonData[10], 'NumEpisodes': SeasonData[11], 'WatchedEpisodes': SeasonData[12], 'UnWatchedEpisodes': UnWatchedEpisodes, 'IsFolder': 'true', 'IsPlayable': 'true'}, 'KodiMetadataPeople': People, 'KodiMetadataArtwork': Artwork}
+
+        # Playcount
+        if int(SeasonData[11]) == int(SeasonData[12]):
+            KodiMetadataPlaycount = 1
+        else:
+            KodiMetadataPlaycount = 0
+
+        return {'KodiMetadataMediatype': "season", "KodiMetadataDBID": KodiSeasonId, 'KodiMetadataSeasonNumber': SeasonData[0], 'KodiMetadataTitle': SeasonData[1], 'KodiMetadataUserRating': SeasonData[2], 'KodiMetadataSeriesName': SeasonData[3], 'KodiMetadataOverview': SeasonData[4], 'KodiMetadataPremiereDate': SeasonData[5], 'KodiMetadataGenre': SeasonData[6], 'KodiMetadataStudioName': SeasonData[7], 'KodiMetadataMPAA': SeasonData[8], 'KodiMetadataFirstaired': SeasonData[9], 'KodiMetadataPath': f"videodb://tvshows/titles/{SeasonData[10]}/{SeasonData[0]}/", 'KodiMetadataProperties': {'TVShowDBID': SeasonData[10], 'TotalEpisodes': SeasonData[11], 'WatchedEpisodes': SeasonData[12], 'UnWatchedEpisodes': UnWatchedEpisodes, 'IsFolder': 'true', 'IsPlayable': 'true', 'InProgressEpisodes': SeasonData[13]}, 'KodiMetadataPeople': People, 'KodiMetadataArtwork': Artwork, 'KodiMetadataPlaycount': KodiMetadataPlaycount, 'KodiMetadataTotalEpisodes': SeasonData[11]}
 
     def get_showid_by_episodeid(self, KodiEpisodeId):
         self.cursor.execute("SELECT idShow FROM episode WHERE idEpisode = ?", (KodiEpisodeId,))
@@ -892,7 +906,7 @@ class VideoDatabase:
 
         # UniqueIds
         UniqueIds = self.get_UniqueIds(KodiItemId, "episode")
-        return {'KodiMetadataMediatype': "episode", "KodiMetadataDBID": KodiItemId, 'KodiMetadataTitle': EpisodeData[0], 'KodiMetadataOverview': EpisodeData[1], 'KodiMetadataWriter': EpisodeData[2], 'KodiMetadataPremiereDate': EpisodeData[3], 'KodiMetadataDuration': EpisodeData[4], 'KodiMetadataDirector': EpisodeData[5], 'KodiMetadataParentIndexNumber': EpisodeData[6], 'KodiMetadataIndexNumber': EpisodeData[7], 'KodiMetadataOriginalTitle': EpisodeData[8], 'KodiMetadataSortParentIndexNumber': EpisodeData[9], 'KodiMetadataSortIndexNumber': EpisodeData[10], 'KodiMetadataUniqueIdLink': EpisodeData[11], 'KodiMetadataCriticRating': EpisodeData[12], 'KodiMetadataPlaycount': EpisodeData[13], 'KodiMetadataLastplayed': EpisodeData[14], 'KodiMetadataSeriesName': EpisodeData[18], 'KodiMetadataGenre': EpisodeData[15], 'KodiMetadataStudioName': EpisodeData[16], 'KodiMetadataPath': EpisodeData[17], 'KodiMetadataPathandfilename': PathAndFilename, 'KodiMetadataProperties': {'TVShowDBID': EpisodeData[29], 'IsFolder': 'false', 'IsPlayable': 'true'}, 'KodiMetadataPeople': People, 'KodiMetadataArtwork': Artwork, 'KodiMetadataRunTimeTicks': EpisodeData[20], 'KodiMetadataPlaybackPositionTicks': EpisodeData[21], 'KodiMetadataRating': EpisodeData[22], 'KodiMetadataVotes': EpisodeData[23], 'KodiMetadataRatingType': EpisodeData[24], 'KodiMetadataUniqueIdValue': EpisodeData[25], 'KodiMetadataUniqueIdType': EpisodeData[26], 'KodiMetadataRatings': Ratings, 'KodiMetadataMPAA': EpisodeData[27], 'KodiMetadataDateCreated': EpisodeData[28], 'KodiMetadataUniqueIds': UniqueIds}
+        return {'KodiMetadataMediatype': "episode", "KodiMetadataDBID": KodiItemId, 'KodiMetadataTitle': EpisodeData[0], 'KodiMetadataOverview': EpisodeData[1], 'KodiMetadataWriter': EpisodeData[2], 'KodiMetadataPremiereDate': EpisodeData[3], 'KodiMetadataDuration': EpisodeData[4], 'KodiMetadataDirector': EpisodeData[5], 'KodiMetadataSeasonNumber': EpisodeData[6], 'KodiMetadataEpisodeNumber': EpisodeData[7], 'KodiMetadataOriginalTitle': EpisodeData[8], 'KodiMetadataSortParentIndexNumber': EpisodeData[9], 'KodiMetadataSortIndexNumber': EpisodeData[10], 'KodiMetadataUniqueIdLink': EpisodeData[11], 'KodiMetadataCriticRating': EpisodeData[12], 'KodiMetadataPlaycount': EpisodeData[13], 'KodiMetadataLastplayed': EpisodeData[14], 'KodiMetadataSeriesName': EpisodeData[18], 'KodiMetadataGenre': EpisodeData[15], 'KodiMetadataStudioName': EpisodeData[16], 'KodiMetadataPath': EpisodeData[17], 'KodiMetadataPathandfilename': PathAndFilename, 'KodiMetadataProperties': {'TVShowDBID': EpisodeData[29], 'IsFolder': 'false', 'IsPlayable': 'true'}, 'KodiMetadataPeople': People, 'KodiMetadataArtwork': Artwork, 'KodiMetadataRunTimeTicks': EpisodeData[20], 'KodiMetadataPlaybackPositionTicks': EpisodeData[21], 'KodiMetadataRating': EpisodeData[22], 'KodiMetadataVotes': EpisodeData[23], 'KodiMetadataRatingType': EpisodeData[24], 'KodiMetadataUniqueIdValue': EpisodeData[25], 'KodiMetadataUniqueIdType': EpisodeData[26], 'KodiMetadataRatings': Ratings, 'KodiMetadataMPAA': EpisodeData[27], 'KodiMetadataDateCreated': EpisodeData[28], 'KodiMetadataUniqueIds': UniqueIds}
 
     # boxsets
     def add_boxset(self, strSet, strOverview):
@@ -1391,26 +1405,29 @@ class VideoDatabase:
     def add_link_tag(self, TagId, KodiItemId, KodiType):
         self.cursor.execute("INSERT OR REPLACE INTO tag_link(tag_id, media_id, media_type) VALUES (?, ?, ?)", (TagId, KodiItemId, KodiType)) # IGNORE required for stacked content
 
-    def set_Favorite_Tag(self, IsFavorite, KodiItemId, KodiType):
-        if KodiType == "tvshow":
-            TagName = "TVShows (Favorites)"
-        else:
-            TagName = f"{KodiType[:1].upper() + KodiType[1:]}s (Favorites)"
+    def delete_link_tag(self, TagId, KodiItemId, KodiType):
+        self.cursor.execute("DELETE FROM tag_link WHERE tag_id = ? AND media_id = ? AND media_type = ?", (TagId, KodiItemId, KodiType))
 
+    def check_remaining_tag_links(self, KodiItemId, KodiType, TagName):
         self.cursor.execute("SELECT tag_id FROM tag WHERE name = ?", (TagName,))
-        Data = self.cursor.fetchone()
+        TagId = self.cursor.fetchone()
 
-        if Data:
-            TagId = Data[0]
-        else:
-            self.cursor.execute("SELECT coalesce(max(tag_id), 0) FROM tag")
-            TagId = self.cursor.fetchone()[0] + 1
-            self.cursor.execute("INSERT INTO tag(tag_id, name) VALUES (?, ?)", (TagId, TagName))
+        if TagId:
+            TagId = TagId[0]
+            self.cursor.execute("SELECT 1 FROM tag_link WHERE tag_id = ? AND media_id = ? AND media_type = ?", (TagId, KodiItemId, KodiType))
 
-        if IsFavorite:
-            self.add_link_tag(TagId, KodiItemId, KodiType)
-        else:
-            self.cursor.execute("DELETE FROM tag_link WHERE tag_id = ? AND media_type = ? AND media_id = ?", (TagId, KodiType, KodiItemId))
+            if not self.cursor.fetchone():
+                return False, TagId
+
+            self.cursor.execute("SELECT COUNT(*) FROM tag_link WHERE tag_id = ? AND media_type = ?", (TagId, KodiType))
+            Count = self.cursor.fetchone()[0]
+
+            if Count > 1:
+                return False, TagId
+
+            return True, TagId
+
+        return False, None
 
     def get_Tags(self, KodiItemId, KodiType):
         self.cursor.execute("SELECT tag_id FROM tag_link WHERE media_id = ? AND media_type = ?", (KodiItemId, KodiType))

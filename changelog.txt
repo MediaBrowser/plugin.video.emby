@@ -1,3 +1,15 @@
+12.5.4
+=============
+fix ParentLogo transperancy
+fix dynamic nodes sorting
+fix Windows python datetime bug (<1971 issue)
+fix favorite tag issue (full resync is required)
+fix dynamic nodes tvshow/season progress
+fix Kodi favorites update
+minor sleep/wake improvement
+
+
+
 12.5.3
 =============
 add theme volume adjustment

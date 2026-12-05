@@ -116,7 +116,13 @@ class Series:
         if UpdateKodiFavorite:
             self.set_favorite(Item['IsFavorite'], Item)
 
-        self.SQLs["video"].set_Favorite_Tag(Item['IsFavorite'], Item['KodiItemId'], "tvshow")
+        if Item['IsFavorite']:
+            TagItem = {"LibraryId": Item["LibraryId"], "Type": "Tag", "Id": f"{utils.MappingIds['Tag']}03{Item['LibraryId']}", "Name": "TVShows (Favorites)", "Memo": "favorite"}
+            self.TagObject.change(TagItem, False)
+            self.SQLs["video"].add_link_tag(TagItem['KodiItemId'], Item['KodiItemId'], "tvshow")
+        else:
+            self.TagObject.remove_taglink(Item['KodiItemId'], "tvshow", "TVShows (Favorites)")
+
         self.SQLs["emby"].update_favourite(Item['IsFavorite'], Item['Id'], "Series")
 
         if int(IncrementalSync):

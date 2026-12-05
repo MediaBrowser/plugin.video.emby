@@ -122,6 +122,7 @@ class API:
 
             embydb = None
             videodb = None
+            Params['Fields'] = "SortName" # Needed for letter nodes
             musicdb = None
             utils.start_thread(self.async_get_Items, (Request, ItemsQueue, Params, "", CustomLimit, None))
 
@@ -546,15 +547,23 @@ class API:
 
                     _, _, Payload = self.http.request("GET", Request, Params, {}, False, "", BusyFunction, "")
 
-            # Special filters -> Emby's NameLessThan and NameStartsWith filter are too slow, do it manually
+            # Special filters -> Emby's NameLessThan and NameStartsWith filter are too slow, do it internally
             if StartsWith:
                 Items = copy.Object(Payload['Items'])
                 del Payload
                 Payload = {'Items': []}
 
                 for Item in Items:
-                    if 'Name' in Item and Item['Name']:
-                        CompareChar = Item['Name'][0].lower()
+                    FilterName = ""
+
+                    if 'SortName' in Item and Item['SortName']:
+                        FilterName = Item['SortName']
+
+                    if not FilterName and 'Name' in Item and Item['Name']:
+                        FilterName = Item['Name']
+
+                    if FilterName:
+                        CompareChar = FilterName[0].lower()
 
                         if StartsWith != "specialcharacter":
                             if CompareChar.startswith(StartsWith):
@@ -995,7 +1004,7 @@ class API:
 
             Fields = ",".join(list(dict.fromkeys(Fields))) # remove duplicates and join into string
         else:
-            Fields = None
+            Fields = "SortName"
 
         return Fields
 

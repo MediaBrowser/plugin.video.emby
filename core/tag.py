@@ -18,6 +18,9 @@ class Tag:
         common.set_Favorites_Artwork(Item, self.Library.ServerData['ServerId'])
 
         if Item['KodiItemId']: # existing item
+            if Item['Name'].endswith("(Favorites)"): # Skip existing item updates
+                return False
+
             if Item['Name'] == "--NO INFO--": # Skip injected items updates
                 self.SQLs["emby"].update_EmbyLibraryMapping(Item['Id'], Item['LibraryId'])
                 return False
@@ -102,3 +105,17 @@ class Tag:
 
         if hasMusicVideos or not IsFavorite:
             utils.FavoriteQueue.put(((common.set_Favorites_Artwork_Overlay("Tag", "Musicvideos", Item['Id'], self.Library.ServerData['ServerId'], Item['KodiArtwork']['favourite']), IsFavorite, f"videodb://musicvideos/tags/{Item['KodiItemId']}/", Item['Name'].replace('"', "'"), "window", 10025),))
+
+    def remove_taglink(self, KodiItemId, KodiType, TagName):
+        Delete, TagId = self.SQLs["video"].check_remaining_tag_links(KodiItemId, KodiType, TagName)
+
+        if not TagId:
+            return
+
+        if Delete:
+            TagData, LibraryId = self.SQLs["emby"].get_Data_by_KodiId_EmbyType(TagId, "Tag")
+
+            if TagData:
+                self.remove({'Id': TagData[0], 'LibraryId': LibraryId, 'KodiItemId': TagData[1], "Memo": TagData[3]}, False)
+        else:
+            self.SQLs["video"].delete_link_tag(TagId, KodiItemId, KodiType)

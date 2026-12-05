@@ -979,7 +979,7 @@ def set_KodiArtwork(Item, ServerId, DynamicNode):
 
     if Item['Type'] in ImageTagsMappings:
         for ImageTagsMapping in ImageTagsMappings[Item['Type']]:
-            if ImageTagsMapping[0] in ("Logo", "Art", "Disc"): # Logos must keep transperancy
+            if ImageTagsMapping[0] in ("Logo", "ParentLogo", "Art", "Disc"): # Logos must keep transperancy
                 Format = "png"
             else:
                 Format = "jpg"

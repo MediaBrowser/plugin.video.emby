@@ -262,8 +262,7 @@ def PlaybackStart(PlayKodiType, PlayKodiId):
                 FocusOld = ()
                 return
 
-            VolumeOld = player.Volume
-            VolumeRestore = VolumeOld
+            VolumeRestore = player.Volume
             ThemeVolume = utils.theme_volume
             VolumeFadeInInterrupt = -1
 
@@ -402,12 +401,6 @@ def reset_Focus():
 def PlaybackStop():
     global VolumeFade
     global VolumeFadeInInterrupt
-    global VolumeRestore
-
-    if VolumeRestore != -1:
-        VolumeOld = VolumeRestore
-    else:
-        VolumeOld = player.Volume
 
     # No theme played or theme already ended
     if not player.Theme["KodiId"] or not player.PlayItem[0]:
