@@ -961,40 +961,54 @@ class EmbyDatabase:
             EmbyTypesMod = EmbyTypes
 
         for EmbyTypeMod in EmbyTypesMod:
-            if EmbyTypeMod in ("Season", "BoxSet", "Audio"):
+            if EmbyTypeMod in ("Season", "BoxSet"):
                 self.cursor.execute(f"SELECT KodiId, KodiParentId FROM {EmbyTypeMod} WHERE EmbyId = ?", (EmbyId,))
                 Data = self.cursor.fetchone()
 
                 if Data:
-                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": Data[1], "Name": ""}
+                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": Data[1], "Name": "", "LibraryId": self.get_LibraryId_by_EmbyId(EmbyId)}
+
+            if EmbyTypeMod == "Audio":
+                self.cursor.execute("SELECT KodiId, KodiParentId, LibraryIds FROM Audio WHERE EmbyId = ?", (EmbyId,))
+                Data = self.cursor.fetchone()
+
+                if Data:
+                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": Data[1], "Name": "", "LibraryIds": Data[2]}
 
             if EmbyTypeMod == "Episode":
                 self.cursor.execute("SELECT KodiId, KodiParentId, KodiFileId FROM Episode WHERE EmbyId = ?", (EmbyId,))
                 Data = self.cursor.fetchone()
 
                 if Data:
-                    return {"KodiItemId": Data[0], "KodiFileId": Data[2], "Type": EmbyTypeMod, "KodiParentId": Data[1], "Name": ""}
+                    return {"KodiItemId": Data[0], "KodiFileId": Data[2], "Type": EmbyTypeMod, "KodiParentId": Data[1], "Name": "", "LibraryId": self.get_LibraryId_by_EmbyId(EmbyId)}
 
-            if EmbyTypeMod in ("Movie", "Video", "MusicVideo"):
+            if EmbyTypeMod in ("Movie", "Video"):
                 self.cursor.execute(f"SELECT KodiId, KodiFileId FROM {EmbyTypeMod} WHERE EmbyId = ?", (EmbyId,))
                 Data = self.cursor.fetchone()
 
                 if Data:
-                    return {"KodiItemId": Data[0], "KodiFileId": Data[1], "Type": EmbyTypeMod, "KodiParentId": "", "Name": ""}
+                    return {"KodiItemId": Data[0], "KodiFileId": Data[1], "Type": EmbyTypeMod, "KodiParentId": "", "Name": "", "LibraryId": self.get_LibraryId_by_EmbyId(EmbyId)}
+
+            if EmbyTypeMod == "MusicVideo":
+                self.cursor.execute("SELECT KodiId, KodiFileId, LibraryIds FROM MusicVideo WHERE EmbyId = ?", (EmbyId,))
+                Data = self.cursor.fetchone()
+
+                if Data:
+                    return {"KodiItemId": Data[0], "KodiFileId": Data[1], "Type": EmbyTypeMod, "KodiParentId": "", "Name": "", "LibraryIds": Data[2]}
 
             if EmbyTypeMod in ("Folder", "PhotoAlbum", "Photo", "Trailer"): # Content only synced to local emby database
                 self.cursor.execute(f"SELECT * FROM {EmbyTypeMod} WHERE EmbyId = ?", (EmbyId,)) # Check if exists
                 Data = self.cursor.fetchone()
 
                 if Data:
-                    return {"KodiItemId": "", "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": ""}
+                    return {"KodiItemId": "", "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": "", "LibraryId": self.get_LibraryId_by_EmbyId(EmbyId)}
 
             if EmbyTypeMod == "Playlist":
                 self.cursor.execute("SELECT KodiId, Name, EmbyLinkedId FROM Playlist WHERE EmbyId = ?", (EmbyId,))
                 Data = self.cursor.fetchone()
 
                 if Data:
-                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": Data[1], "EmbyLinkedId": Data[2]}
+                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": Data[1], "EmbyLinkedId": Data[2], "LibraryId": self.get_LibraryId_by_EmbyId(EmbyId)}
 
             if EmbyTypeMod == "MusicAlbum":
                 self.cursor.execute("SELECT KodiId, LibraryIds FROM MusicAlbum WHERE EmbyId = ?", (EmbyId,))
@@ -1010,15 +1024,22 @@ class EmbyDatabase:
                 if Data:
                     return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": "", "LibraryIds": Data[1]}
 
-            if EmbyTypeMod in ("Series", "Genre", "MusicGenre", "Tag", "Studio", "Person"):
+            if EmbyTypeMod in ("Series", "Genre", "Tag", "Studio", "Person"):
                 self.cursor.execute(f"SELECT KodiId FROM {EmbyTypeMod} WHERE EmbyId = ?", (EmbyId,))
                 Data = self.cursor.fetchone()
 
                 if Data:
-                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": ""}
+                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": "", "LibraryId": self.get_LibraryId_by_EmbyId(EmbyId)}
+
+            if EmbyTypeMod == "MusicGenre":
+                self.cursor.execute("SELECT KodiId, LibraryIds FROM MusicGenre WHERE EmbyId = ?", (EmbyId,))
+                Data = self.cursor.fetchone()
+
+                if Data:
+                    return {"KodiItemId": Data[0], "KodiFileId": "", "Type": EmbyTypeMod, "KodiParentId": "", "Name": "", "LibraryIds": Data[1]}
 
         if utils.DebugLog: xbmc.log(f"EMBY.database.emby_db: EmbyId not found (get_UserData_MetaData): {EmbyId} / {EmbyType} / {EmbyTypesMod}", 1) # LOGDEBUG
-        return {"KodiItemId": "", "KodiFileId": "", "Type": "", "KodiParentId": "", "Name": ""}
+        return {"KodiItemId": "", "KodiFileId": "", "Type": "", "KodiParentId": "", "Name": "", "LibraryId": ""}
 
     def get_remove_generator_items(self, EmbyId, EmbyLibraryId):
         RemoveItems = ()
@@ -1337,12 +1358,21 @@ class EmbyDatabase:
         return {}
 
     def get_KodiSpecialTagIds(self):
-        self.cursor.execute("SELECT KodiId FROM Tag WHERE Memo = ? OR Memo = ?", ("library", "playlist"))
+        self.cursor.execute("SELECT KodiId FROM Tag WHERE Memo = ? OR Memo = ? OR Memo = ?", ("library", "playlist", "favorite"))
         return self.cursor.fetchall()
 
     def get_special_features(self, EmbyParentId):
         self.cursor.execute("SELECT EmbyId FROM Video WHERE EmbyParentId = ?", (EmbyParentId,))
         return self.cursor.fetchall()
+
+    def get_Data_by_KodiId_EmbyType(self, KodiId, EmbyType):
+        self.cursor.execute(f"SELECT * FROM {EmbyType} WHERE KodiId = ?", (KodiId,))
+        Data = self.cursor.fetchone()
+
+        if Data:
+            return Data, self.get_LibraryId_by_EmbyId(Data[0])
+
+        return {}, 0
 
     def get_EmbyId_KodiId_ImageUrl_by_KodiId_EmbyType(self, KodiId, EmbyType, ContentType):
         if EmbyType == "MusicArtist" and ContentType == "video":
@@ -1461,6 +1491,15 @@ class EmbyDatabase:
     def get_LibraryIds_by_EmbyId(self, EmbyId):
         self.cursor.execute("SELECT EmbyLibraryId FROM EmbyLibraryMapping WHERE EmbyId = ?", (EmbyId,))
         return self.cursor.fetchall()
+
+    def get_LibraryId_by_EmbyId(self, EmbyId):
+        self.cursor.execute("SELECT EmbyLibraryId FROM EmbyLibraryMapping WHERE EmbyId = ?", (EmbyId,))
+        LibraryId = self.cursor.fetchone()
+
+        if LibraryId:
+            return LibraryId[0]
+
+        return ""
 
     def get_EmbyIds_LibraryIds_by_KodiIds_EmbyType(self, KodiId, EmbyType):
         self.cursor.execute(f"SELECT EmbyId FROM {EmbyType} WHERE KodiId = ?", (KodiId,))

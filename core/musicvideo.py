@@ -140,12 +140,21 @@ class MusicVideo:
         Update = False
         KodiItemIds = common.get_Ids_SingleContent(Item['KodiItemId'])
         KodiFileIds = common.get_Ids_SingleContent(Item['KodiFileId'])
+        LibraryIds = common.get_Ids_SingleContent(Item['LibraryIds'])
 
         for Index, KodiItemIdCurrent in enumerate(KodiItemIds):
             KodiFileIdCurrent = KodiFileIds[Index]
+            LibraryIdCurrent = LibraryIds[Index]
             common.set_playstate(Item)
             common.set_RunTimeTicks(Item)
-            self.SQLs["video"].set_Favorite_Tag(Item['IsFavorite'], Item['KodiItemId'], "musicvideo")
+
+            if Item['IsFavorite']:
+                TagItem = {"LibraryId": LibraryIdCurrent, "Type": "Tag", "Id": f"{utils.MappingIds['Tag']}02{LibraryIdCurrent}", "Name": "Musicvideos (Favorites)", "Memo": "favorite"}
+                self.TagObject.change(TagItem, False)
+                self.SQLs["video"].add_link_tag(TagItem['KodiItemId'], KodiItemIdCurrent, "musicvideo")
+            else:
+                self.TagObject.remove_taglink(KodiItemIdCurrent, "musicvideo", "Musicvideos (Favorites)")
+
             Update = self.SQLs["video"].update_bookmark_playstate(KodiFileIdCurrent, Item['KodiPlayCount'], Item['KodiLastPlayedDate'], Item['KodiPlaybackPositionTicks'], Item['KodiRunTimeTicks'])
             self.SQLs["emby"].update_favourite(Item['IsFavorite'], Item['Id'], "MusicVideo")
 

@@ -146,7 +146,14 @@ class Movies:
         Update = False
         common.set_playstate(Item)
         common.set_Favorite(Item)
-        self.SQLs["video"].set_Favorite_Tag(Item['IsFavorite'], Item['KodiItemId'], "movie")
+
+        if Item['IsFavorite']:
+            TagItem = {"LibraryId": Item["LibraryId"], "Type": "Tag", "Id": f"{utils.MappingIds['Tag']}01{Item['LibraryId']}", "Name": "Movies (Favorites)", "Memo": "favorite"}
+            self.TagObject.change(TagItem, False)
+            self.SQLs["video"].add_link_tag(TagItem['KodiItemId'], Item['KodiItemId'], "movie")
+        else:
+            self.TagObject.remove_taglink(Item['KodiItemId'], "movie", "Movies (Favorites)")
+
         self.SQLs["emby"].update_favourite(Item['IsFavorite'], Item['Id'], "Movie")
 
         if UpdateKodiFavorite:

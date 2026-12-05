@@ -3,7 +3,7 @@ import os
 import json
 import re
 from urllib.parse import quote, unquote, urlsplit, urlparse, parse_qs
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 try:
     from PIL import Image, ImageFont, ImageDraw
@@ -48,7 +48,6 @@ RemoteMode = False
 ItemSkipUpdate = []
 MinimumVersion = "12.5.0"
 CurrentServicePluginVersion = ""
-EmbyServerVersionResync = "4.9.0.25"
 refreshskin = False
 device_name = "Kodi"
 xspplaylists = False
@@ -225,7 +224,7 @@ theme_delay = 0.1
 theme_priority = "audio"
 theme_ThemeBySkipIntro = False
 theme_ThemeByContent = False
-theme_ThemeByContentDuration = 20
+theme_ThemeByContentDuration = 30
 theme_volume = 65
 trailer_remote_options = {}
 trailer_playback = 2
@@ -1141,7 +1140,15 @@ def convert_to_local(date_input, DateOnly, YearOnly):
             xbmc.log(f"Emby.helper.utils: Year out of range: {dt.year}", 2) # LOGWARNING
             return "0"
 
-        local_dt = dt.astimezone(None)
+        if dt.tzinfo is None or dt.utcoffset() is None:
+            local_dt = dt.astimezone(None)
+        else:
+            timestamp = (dt - datetime(1970, 1, 1, tzinfo=timezone.utc)).total_seconds()
+
+            if timestamp >= 0:
+                local_dt = datetime.fromtimestamp(timestamp)
+            else: # Windows python bug workaround
+                local_dt = datetime(1970, 1, 1) + timedelta(seconds=int(timestamp))
 
         if YearOnly:
             return local_dt.year
@@ -1330,6 +1337,7 @@ def InitSettings():
     load_settings_int('theme_fade_in')
     load_settings_int('theme_fade_out')
     load_settings_int('theme_delay')
+    load_settings_int('theme_ThemeByContentDuration')
     load_settings_int('theme_volume')
     load_settings_int('trailer_playback')
     load_settings_bool('theme_ThemeBySkipIntro')

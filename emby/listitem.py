@@ -79,7 +79,7 @@ def set_ListItem_from_Kodi_database(Item, Path, StartOffset=0.0, isTheme=False):
         set_Writers(Item, InfoTags)
         set_Directors(Item, InfoTags)
         set_SortSeason(Item, InfoTags)
-        set_Season(Item, InfoTags, 'ParentIndexNumber')
+        set_Season(Item, InfoTags)
         set_Episode(Item, InfoTags)
         set_SortEpisode(Item, InfoTags)
         set_TvShowTitle(Item, InfoTags)
@@ -358,6 +358,8 @@ def set_ListItem(Item, ServerId, ContentSupported="", StartOffset=0.0, isTheme=F
         set_Premiered(Item, InfoTags)
         set_DbIdVideo(Item, InfoTags)
         set_Path(Item, InfoTags)
+        Item['KodiMetadataTotalEpisodes'] = Item.get('RecursiveItemCount') # Including specials
+        set_Episode(Item, InfoTags)
         ListItem.setContentLookup(False)
 
         if utils.getTotalEpisodes:
@@ -392,13 +394,16 @@ def set_ListItem(Item, ServerId, ContentSupported="", StartOffset=0.0, isTheme=F
         set_Studios(Item, InfoTags)
         set_Writers(Item, InfoTags)
         set_Directors(Item, InfoTags)
-        set_Season(Item, InfoTags, 'IndexNumber')
+        Item['KodiMetadataSeasonNumber'] = Item.get('IndexNumber')
+        set_Season(Item, InfoTags)
         set_IMDBNumber(Item, InfoTags)
         set_UserRating(Item, InfoTags)
         set_Premiered(Item, InfoTags)
         set_DbIdVideo(Item, InfoTags)
         set_Path(Item, InfoTags)
         isSpecial = "IndexNumber" in Item and not Item["IndexNumber"]
+        Item['KodiMetadataTotalEpisodes'] = Item.get('RecursiveItemCount') # Including specials
+        set_Episode(Item, InfoTags)
         ListItem.setContentLookup(False)
 
         if utils.getTotalEpisodes:
@@ -435,7 +440,9 @@ def set_ListItem(Item, ServerId, ContentSupported="", StartOffset=0.0, isTheme=F
         set_Writers(Item, InfoTags)
         set_Directors(Item, InfoTags)
         set_SortSeason(Item, InfoTags)
-        set_Season(Item, InfoTags, 'ParentIndexNumber')
+        Item['KodiMetadataTotalSeasons'] = Item.get('ParentIndexNumber')
+        set_Season(Item, InfoTags)
+        Item['KodiMetadataEpisodeNumber'] = Item.get('IndexNumber')
         set_Episode(Item, InfoTags)
         set_SortEpisode(Item, InfoTags)
         set_TvShowTitle(Item, InfoTags)
@@ -796,17 +803,19 @@ def set_SortSeason(Item, InfoTags):
     if Season:
         InfoTags.setSortSeason(int(Season))
 
-def set_Season(Item, InfoTags, IndexNumber):
-    Season = Item.get(IndexNumber, Item.get(f"KodiMetadata{IndexNumber}", ""))
+# For seasons, it's the season number, for series, it's the number of total seasons
+def set_Season(Item, InfoTags):
+    Season = Item.get('KodiMetadataSeasonNumber', Item.get('KodiMetadataTotalSeasons', ""))
 
-    if Season:
+    if Season is not None and Season != "":
         InfoTags.setSeason(int(Season))
 
+# For episodes, it's the episode number, for seasons and series, it's the number of total episodes
 def set_Episode(Item, InfoTags):
-    Ep = Item.get('IndexNumber', Item.get('KodiMetadataIndexNumber', ""))
+    Episode = Item.get('KodiMetadataEpisodeNumber', Item.get('KodiMetadataTotalEpisodes', ""))
 
-    if Ep:
-        InfoTags.setEpisode(int(Ep))
+    if Episode is not None and Episode != "":
+        InfoTags.setEpisode(int(Episode))
 
 def set_SortEpisode(Item, InfoTags):
     Ep = Item.get('SortIndexNumber', Item.get('KodiMetadataSortIndexNumber', ""))

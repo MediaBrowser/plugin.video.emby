@@ -5,7 +5,7 @@ import socket
 import xbmcvfs
 import xbmc
 from dialogs import serverconnect, usersconnect, loginconnect, loginmanual, servermanual
-from helper import utils, playerops, pluginmenu, queue
+from helper import utils, playerops, queue
 from database import library
 from hooks import websocket
 from . import views, api, http_common
@@ -206,7 +206,7 @@ class EmbyServer:
                 del Dialog
 
                 if ConnectionMode == "ListSelection":
-                    isValid, _, _ = self.TestConnections()
+                    isValid, _ = self.TestConnections()
 
                     if isValid:
                         Password = self.UserSelection()
@@ -222,7 +222,7 @@ class EmbyServer:
                     del Dialog
 
                     if self.ServerData['ManualAddress']:
-                        isValid, _, _ = self.TestConnections()
+                        isValid, _ = self.TestConnections()
 
                         if isValid:
                             Password = self.UserSelection()
@@ -268,28 +268,13 @@ class EmbyServer:
         if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): THREAD: --->[ EstablishExistingConnection ]", 1) # LOGDEBUG
 
         while True:
-            isValid, Resync, SaveConfig = self.TestConnections()
+            isValid, SaveConfig = self.TestConnections()
 
             if isValid:
-                ForceResync = False
-
-                if Resync: # Resync = True when Emby server version has changed upon "utils.EmbyServerVersionResync" threshold
-                    if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): EstablishExistingConnection: init resync", 1) # LOGDEBUG
-                    ForceResync = utils.Dialog.yesno(heading=utils.addon_name, message=utils.Translate(33222)) # final warning
-
-                    if not ForceResync: # final warning
-                        if utils.DebugLog: xbmc.log("EMBY.emby.emby: THREAD (DEBUG): ---<[ EstablishExistingConnection ] resync abort", 1) # LOGDEBUG
-                        return
-
                 if self.ServerHandshake():
                     self.start()
 
-                    if ForceResync:
-                        if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): EstablishExistingConnection: init resync", 1) # LOGDEBUG
-                        self.ServerData["ServerVersion"] = Resync
-                        self.save_credentials()
-                        pluginmenu.factoryreset(True)
-                    elif SaveConfig:
+                    if SaveConfig:
                         if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): EstablishExistingConnection: Save config", 1) # LOGDEBUG
                         self.save_credentials()
 
@@ -524,12 +509,11 @@ class EmbyServer:
 
     def TestConnections(self):
         if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): Begin connectToServer", 1) # LOGDEBUG
-        Resync = ""
         SaveConfig = False
 
         for Connection in ("ManualAddress", "LocalAddress", "RemoteAddress"):
             if utils.SystemShutdown or self.ServerData.get('ServerRemoved', False):
-                return False, Resync, SaveConfig
+                return False, SaveConfig
 
             if not self.ServerData[Connection]:
                 xbmc.log(f"EMBY.emby.emby: Skip Emby server connection test: {Connection}", 1) # LOGINFO
@@ -545,35 +529,22 @@ class EmbyServer:
                     continue
 
                 ServerVersion = PublicInfo.get('Version', "")
-                ServerVersionPrevious = self.ServerData.get('ServerVersion', "")
 
                 if ServerVersion:
-                    if ServerVersionPrevious:
-                        if ServerVersionPrevious != ServerVersion:
-                            ServerVersionCompare = get_CompareVersion(ServerVersion)
-                            EmbyServerVersionPreviousCompare = get_CompareVersion(ServerVersionPrevious)
-                            EmbyServerVersionResyncCompare = get_CompareVersion(utils.EmbyServerVersionResync)
-
-                            if (EmbyServerVersionPreviousCompare < EmbyServerVersionResyncCompare <= ServerVersionCompare) or (ServerVersionCompare < EmbyServerVersionResyncCompare <= EmbyServerVersionPreviousCompare):
-                                Resync = ServerVersion
-
-                            self.ServerData["ServerVersion"] = ServerVersion
-                            SaveConfig = True
-                    else:
-                        self.ServerData["ServerVersion"] = ServerVersion
-                        SaveConfig = True
+                    self.ServerData["ServerVersion"] = ServerVersion
+                    SaveConfig = True
 
                 xbmc.log(f"EMBY.emby.emby: Server version: {ServerVersion}", 1) # LOGINFO
                 self.ServerData.update({'RemoteAddress': PublicInfo.get('WanAddress', self.ServerData['RemoteAddress']), 'LocalAddress': PublicInfo.get('LocalAddress', self.ServerData['LocalAddress']), 'ServerName': PublicInfo.get('ServerName'), 'ServerId': PublicInfo.get('Id')})
                 utils.DatabaseFiles[self.ServerData['ServerId']] = xbmcvfs.translatePath(f"special://profile/Database/emby_{self.ServerData['ServerId']}.db")
-                return True, Resync, SaveConfig
+                return True, SaveConfig
 
             self.Views.update_nodes()
             self.ServerData['ServerUrl'] = ""
             continue
 
         xbmc.log("EMBY.emby.emby: Tested all connection modes. Failing server connection", 1) # LOGINFO
-        return False, Resync, SaveConfig
+        return False, SaveConfig
 
     # Download user picture
     def get_UserImage(self,UserData):
@@ -586,13 +557,3 @@ class EmbyServer:
             utils.delFile(iconpath)
             utils.writeFile(iconpath, BinaryData)
             UserData['UserImageUrl'] = iconpath
-
-def get_CompareVersion(Version):
-    CompareVersion = ""
-    SubVersions = Version.split(".")
-
-    for SubVersion in SubVersions:
-        SubVersionInt = int(SubVersion)
-        CompareVersion += f"{SubVersionInt:03d}"
-
-    return int(CompareVersion)

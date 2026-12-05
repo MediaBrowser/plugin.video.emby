@@ -110,7 +110,6 @@ def get_MediaHandler(Payload):
 def start():
     global Running
     global Socket
-    Running = True
 
     try: # intercept multiple start by different threads (just precaution)
         LocalSocket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -118,8 +117,14 @@ def start():
         LocalSocket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         LocalSocket.bind(('127.0.0.1', 57342))
         Socket = LocalSocket
+        Running = True
     except Exception as Error:
-        xbmc.log(f"EMBY.hooks.webservice: Socket start (error) {Error}", 1) # LOGINFO
+        xbmc.log(f"EMBY.hooks.webservice: Socket start (error) {Error} / Running: {Running}", 1) # LOGINFO
+        Error = str(Error)
+
+        if ("98" in Error or "Address already in use" in Error) and Running: # Socket was never stopped (sleep), but start anyway on wake (precaution)
+            return True
+
         Running = False
         return False
 
