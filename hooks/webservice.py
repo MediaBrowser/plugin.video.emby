@@ -377,6 +377,11 @@ def worker_Query(WorkerNumber):  # thread by caller
             # no delay
             params = args[2]
             Query = params[1:]
+            if args[0] == 'video':
+                # The video sidecar joins Kodi's separate resume argv with ';'.
+                PluginQuery, Separator, ResumeArg = Query.partition(';')
+                if Separator and ResumeArg in ('resume:false', 'resume:true'):
+                    Query = PluginQuery
             ParamPairs = parse_qsl(Query, keep_blank_values=True)
 
             if ('mode', 'play') in ParamPairs:

@@ -441,12 +441,14 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
                 playlist.items = ["current", url.geturl(), "tail"]
                 playlist.position = 1 if advance else 0
                 target = mock.Mock()
+                # Omega appends a separate argv entry to the video-plugin request.
+                query = f"{url.query};resume:{str(advance).lower()}"
                 with mock.patch.object(self.harness.player, 'load_KodiItem', return_value=target) as load:
-                    result = self.harness.handoff_query(url.query)
+                    result = self.harness.handoff_query(query)
                     self.assertEqual(result.sent, [self.harness.webservice.sendOK])
                     self.assertEqual(self.harness.resolved, [(1, True, target)])
                     load.assert_called_once_with('UpNext', 202, 'episode', None, 0)
-                    repeat = self.harness.handoff_query(url.query)
+                    repeat = self.harness.handoff_query(query)
                     self.assertEqual(repeat.sent, [self.harness.webservice.sendNotFound])
                 self.assertEqual(playlist.items, ["current", url.geturl(), "tail"])
 
@@ -472,6 +474,8 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
     def test_rejects_invalid_play_queries_before_sensitive_sinks(self):
         invalid_queries = (
             "mode=play&server=server-1&item=2;mode=nodesreset",
+            "mode=play&server=server-1&item=2;resume:false;mode=nodesreset",
+            "mode=play&server=server-1&item=2%3Bresume%3Afalse",
             "mode=play&server=server-1&item=2 attacker-suffix",
             "mode=play&server=server-1&item=2 ",
             "mode=play&server=server-1&item=2\tattacker-suffix",
