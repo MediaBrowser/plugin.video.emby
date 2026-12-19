@@ -391,12 +391,12 @@ def worker_Query(WorkerNumber):  # thread by caller
                     client.close()
                     continue
             else:
-                if params.endswith("/&reload="):
-                    params = params[:-9]
-                elif params.endswith("/"):
-                    params = params[:-1]
+                if Query.endswith("/&reload="):
+                    Query = Query[:-9]
+                elif Query.endswith("/"):
+                    Query = Query[:-1]
 
-                params = dict(parse_qsl(params[1:]))
+                params = dict(parse_qsl(Query))
 
             Handle = args[1]
             mode = params.get('mode', "")

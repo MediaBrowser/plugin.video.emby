@@ -16,6 +16,11 @@ IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
 EMBY_ITEM_ID = re.compile(r"[0-9]{1,20}")
 ART_TAG_PATTERN = re.compile(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*")
 
+def play_url(server_id, item_id, handoff):
+    return "plugin://plugin.video.emby-next-gen/?" + urlencode({
+        "mode": "play", "server": server_id, "item": item_id, "upnext": handoff,
+    })
+
 
 def dispatch(playing_item, handoff, publish):
     session_data = playing_item['EmbySessionData']
@@ -65,9 +70,7 @@ def _send_upnext(server, item_id, runtime_ticks, credits_ticks, handoff, publish
     payload = {
         "current_episode": _episode_info(current, server_id),
         "next_episode": _episode_info(following, server_id),
-        "play_url": "plugin://plugin.video.emby-next-gen/?" + urlencode({
-            "mode": "play", "server": server_id, "item": following_id, "upnext": handoff,
-        }),
+        "play_url": play_url(server_id, following_id, handoff),
         "notification_offset": offset,
     }
 

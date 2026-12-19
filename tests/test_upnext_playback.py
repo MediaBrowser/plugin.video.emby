@@ -2,6 +2,7 @@ import importlib.util
 import base64
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import types
@@ -173,6 +174,7 @@ class PlaybackHarness:
         cache = self._module(
             "helper.cache",
             QueryCache={},
+            get_ItemByPath=lambda _: None,
             update_querycache_userdata=mock.Mock(),
         )
         utils = self._module(
@@ -350,7 +352,7 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
             "?mode=play&server=server-1&item=2"
         )
 
-    def prepare_episode(self, filename="episode1.mkv", source="source-1", item="1"):
+    def prepare_episode(self, filename="episode1.mkv", source="source-1", item="1", queue=None):
         player = self.harness.player
         player.PlayingItem = {
             **player.PlayingItem,
@@ -361,6 +363,9 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
             "CreditsPositionTicks": 180_000_000,
         }
         self.harness.playerops.GetPlayerFilepath = lambda: filename
+        playlist = self.harness.playlists[1]
+        playlist.items = [filename] if queue is None else queue
+        playlist.position = 0
         current = {"Id": item, "Type": "Episode", "SeriesId": "series"}
         following = {"Id": "2", "Type": "Episode", "ImageTags": {"Primary": "image-tag"}}
         self.harness.server.API.get_Item.return_value = current
@@ -368,6 +373,132 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
         player.start_upnext(filename)
         work, args = self.harness.utils.start_thread.call_args.args
         return lambda: work(*args)
+
+    def test_native_playback_uses_the_marker_of_the_playing_cut(self):
+        h = self.harness
+        h.utils.KodiTypeMapping = {'episode': 'Episode'}
+        h.utils.EmbyTypeMapping = {'Episode': 'episode'}
+        h.utils.get_EmbyId_ServerId_by_Fake_KodiId = lambda _: (0, '')
+        h.player.cache.get_ItemByPath = lambda _: None
+        h.player.listitem.set_ListItem_from_Kodi_database = mock.Mock()
+        self.prepare_episode()
+        with sqlite3.connect(':memory:') as conn:
+            self.addCleanup(conn.close)
+            db = h._load('database.emby_db', 'database/emby_db.py').EmbyDatabase(conn.cursor())
+            db.init_EmbyDB()
+            conn.execute('INSERT INTO Episode (EmbyId, KodiId) VALUES (1, 101)')
+            conn.executemany('INSERT INTO MediaSources VALUES (1, ?, ?, ?, 0, 0, 0, ?)', (
+                ('a', 'original.mkv', 'Original', 180_000_000),
+                ('b', 'alternate.mkv', 'Alternate', 340_000_000),
+                ('c', 'markerless.mkv', 'Markerless', 0),
+                ('d', 'ambiguous.mkv', 'Ambiguous A', 180_000_000),
+                ('e', 'ambiguous.mkv', 'Ambiguous B', 340_000_000),
+            ))
+            h.db = db
+            _, _, sources = db.get_metadata_by_EmbyId_EmbyType(1, 'Episode')
+            for entry in ('library', 'path', 'cache'):
+                for path, source, want in (('original.mkv', 'a', 18), ('alternate.mkv', 'b', 34),
+                                           ('markerless.mkv', 'c', None),
+                                           ('ambiguous.mkv', None, None)):
+                    with self.subTest(entry=entry, path=path):
+                        h.player.cache.get_ItemByPath = lambda _: (
+                            {'Id': 1, 'ServerId': 'server-1', 'Type': 'Episode', 'MediaSources': sources}
+                            if entry == 'cache' else None)
+                        h.player.dbio.DBOpenRO = lambda server, _: (
+                            mock.Mock(get_episode_metadata_for_listitem=lambda *_: {})
+                            if server == 'video' else db)
+                        h.player.find_EmbyContent(path, 101 if entry != 'path' else 0, 'episode')
+                        h.player.PlayingItem = h.player.QueuedPlayingItem
+                        if source:
+                            self.assertEqual(h.player.PlayingItem['EmbySessionData']['MediaSourceId'], source)
+                        h.player.PlayingItem['EmbySessionData']['RunTimeTicks'] = 550_000_000
+                        h.playerops.GetPlayerFilepath = lambda: path
+                        h.utils.start_thread.reset_mock()
+                        h.player.start_upnext(path)
+                        if want is None:
+                            h.utils.start_thread.assert_not_called()
+                        else:
+                            send, args = h.utils.start_thread.call_args.args
+                            self.assertTrue(send(*args))
+                            signal = json.loads(base64.b64decode(h.json_calls[-1]['params']['data'][0]))
+                            self.assertEqual(signal['notification_offset'], want)
+
+    def test_does_not_announce_a_different_episode_from_the_queued_successor(self):
+        queue = ['episode1.mkv', 'episode3.mkv', 'episode2.mkv']
+        self.assertFalse(self.prepare_episode(queue=queue)())
+        self.assertFalse(any(c['method'] == 'JSONRPC.NotifyAll' for c in self.harness.json_calls))
+        self.assertEqual(self.harness.playlists[1].items,
+                         ['episode1.mkv', 'episode3.mkv', 'episode2.mkv'])
+
+    def test_announces_the_matching_queued_episode_without_replacing_the_tail(self):
+        h = self.harness
+        h.db.get_mediasource_EmbyID_by_path.return_value = 2
+        self.assertTrue(self.prepare_episode(queue=['episode1.mkv', 'episode2.mkv', 'tail.mkv'])())
+        data = json.loads(base64.b64decode(h.json_calls[-1]['params']['data'][0]))
+        self.assertEqual(data['next_episode']['episodeid'], '2')
+        self.assertEqual(h.playlists[1].items, ['episode1.mkv', 'episode2.mkv', 'tail.mkv'])
+
+    def test_video_directory_keeps_query_values_with_kodi_resume_argument(self):
+        self.harness.pluginmenu.Search = mock.Mock()
+        for suffix in ('', ';resume:false', ';resume:true', '/&reload=;resume:false'):
+            with self.subTest(suffix=suffix):
+                response = self.harness.handoff_query('mode=search&id=a%3Bb&server=server-1' + suffix)
+                self.assertEqual(response.sent, [self.harness.webservice.sendOK])
+                self.harness.pluginmenu.Search.assert_called_with('1', 'a;b', None, None,
+                                                                  'server-1', None, '')
+
+    def test_stale_handoff_does_not_resolve_after_the_actual_player_changes_file(self):
+        self.assertTrue(self.prepare_episode()())
+        payload = json.loads(base64.b64decode(self.harness.json_calls[-1]['params']['data'][0]))
+        playlist = self.harness.playlists[1]
+        playlist.items += [payload['play_url'], 'unrelated.mkv']
+        playlist.position = 2
+        self.harness.playerops.GetPlayerFilepath = lambda: 'unrelated.mkv'
+        with mock.patch.object(self.harness.player, 'load_KodiItem', return_value=mock.Mock()):
+            result = self.harness.handoff_query(urlsplit(payload['play_url']).query)
+        self.assertEqual(result.sent, [self.harness.webservice.sendNotFound])
+        self.assertEqual(self.harness.resolved, [])
+        self.harness.db.get_KodiId_by_EmbyId.assert_not_called()
+
+    def test_rechecks_actual_file_after_loading_the_target_listitem(self):
+        h = self.harness
+        self.assertTrue(self.prepare_episode()())
+        url = json.loads(base64.b64decode(h.json_calls[-1]['params']['data'][0]))['play_url']
+        h.playlists[1].items.append(url)
+
+        def finish_loading(*_):
+            h.playerops.GetPlayerFilepath = lambda: 'other-cut.mkv'
+            return mock.Mock()
+
+        with mock.patch.object(h.player, 'load_KodiItem', side_effect=finish_loading):
+            client = h.handoff_query(urlsplit(url).query)
+        self.assertEqual(client.sent, [h.webservice.sendNotFound])
+        self.assertEqual(h.resolved, [])
+
+    def test_natural_end_allows_only_the_exact_successor_at_kodis_new_position(self):
+        h = self.harness
+        self.assertTrue(self.prepare_episode()())
+        url = json.loads(base64.b64decode(h.json_calls[-1]['params']['data'][0]))['play_url']
+        h.player.PlayingItem['EmbySessionData'] = {}
+        h.player.PlayItem = (101, 'episode')
+        h.player.PlayerEventsQueue.items = [
+            ('stop', '{"end":true,"item":{"id":101,"type":"episode"}}'), 'QUIT',
+        ]
+        h.player.PlayerCommands()
+        h.playerops.GetPlayerFilepath = lambda: ''
+        playlist = h.playlists[1]
+        playlist.items += [url, 'tail.mkv']
+        target = mock.Mock()
+        with mock.patch.object(h.player, 'load_KodiItem', return_value=target):
+            # A request without Kodi moving to the queued entry is not an EOF transition.
+            client = h.handoff_query(urlsplit(url).query)
+            self.assertEqual(client.sent, [h.webservice.sendNotFound])
+            self.assertEqual(h.resolved, [])
+            playlist.position = 1
+            client = h.handoff_query(urlsplit(url).query)
+            self.assertEqual(client.sent, [h.webservice.sendOK])
+            self.assertEqual(h.resolved, [(1, True, target)])
+        self.assertEqual(playlist.items, ['episode1.mkv', url, 'tail.mkv'])
 
     def test_publishes_once_and_discards_lookup_for_replaced_source(self):
         old_source = self.prepare_episode()

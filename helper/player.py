@@ -1162,6 +1162,19 @@ def replace_playlist_listitem(ListItem, Path):
     playerops.XbmcPlaylists[1].add(Path, ListItem, PlaylistRemoveItem + 1)
     load_queuePlayingItem()
 
+def native_episode_source(MediaSources, Path):
+    Matched = {}
+    for Source in MediaSources:
+        SourcePath = Source.get('Path') or ''
+        if SourcePath.startswith('\\\\'):
+            SourcePath = 'smb://' + SourcePath[2:].replace('\\', '/').replace('//', '/')
+        if SourcePath and SourcePath == Path:
+            if Matched:
+                return {}  # Kodi's path does not identify a unique source.
+            Matched = Source
+    return Matched
+
+
 def find_EmbyContent(FullPath, KodiId, KodiType):
     global QueuedPlayingItem
     EmbyId = 0
@@ -1226,13 +1239,16 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
                         return 0, isAddonContent, isDynamic, "", [], {}
 
                     KodiType = utils.EmbyTypeMapping[EmbyType]
+                    Source = (native_episode_source(MediaSources, FullPathMod)
+                              if EmbyType == 'Episode' else MediaSources[0])
+                    StreamSource = Source or MediaSources[0]
                     QueuedPlayingItem = {
                         "EmbySessionData": {
                             "QueueableMediaTypes": ["Audio", "Video", "Photo"],
                             "CanSeek": not bool(KodiType == "channel"),
                             "IsPaused": False,
                             "ItemId": EmbyId,
-                            "MediaSourceId": MediaSources[0]["Id"],
+                            "MediaSourceId": StreamSource["Id"],
                             "PlaySessionId": str(uuid.uuid4()).replace("-", ""),
                             "PositionTicks": 0,
                             "RunTimeTicks": 0,
@@ -1242,18 +1258,18 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
                             "RepeatMode": playerops.RepeatMode[playerops.PlayerId],
                             "IsMuted": Muted
                         },
-                        "IntroStartPositionTicks": MediaSources[0].get("IntroStartPositionTicks", 0),
-                        "IntroEndPositionTicks": MediaSources[0].get("IntroEndPositionTicks", 0),
-                        "CreditsPositionTicks": MediaSources[0].get("CreditsPositionTicks", 0),
+                        "IntroStartPositionTicks": Source.get("IntroStartPositionTicks", 0),
+                        "IntroEndPositionTicks": Source.get("IntroEndPositionTicks", 0),
+                        "CreditsPositionTicks": Source.get("CreditsPositionTicks", 0),
                         "EmbyServer": utils.EmbyServers[ServerId],
                         "KodiType": KodiType,
                         "Filename": FullPath,
-                        "IndexMappingVideoEmby": MediaSources[0]['IndexMappingVideoEmby'],
-                        "IndexMappingVideoKodi": MediaSources[0]['IndexMappingVideoKodi'],
-                        "IndexMappingAudioEmby": MediaSources[0]['IndexMappingAudioEmby'],
-                        "IndexMappingAudioKodi": MediaSources[0]['IndexMappingAudioKodi'],
-                        "IndexMappingSubtitleEmby": MediaSources[0]['IndexMappingSubtitleEmby'],
-                        "IndexMappingSubtitleKodi": MediaSources[0]['IndexMappingSubtitleKodi'],
+                        "IndexMappingVideoEmby": StreamSource['IndexMappingVideoEmby'],
+                        "IndexMappingVideoKodi": StreamSource['IndexMappingVideoKodi'],
+                        "IndexMappingAudioEmby": StreamSource['IndexMappingAudioEmby'],
+                        "IndexMappingAudioKodi": StreamSource['IndexMappingAudioKodi'],
+                        "IndexMappingSubtitleEmby": StreamSource['IndexMappingSubtitleEmby'],
+                        "IndexMappingSubtitleKodi": StreamSource['IndexMappingSubtitleKodi'],
                         "SubtitleEnabled": False,
                         "SubtitleIndexKodi": 0
                     }
@@ -1302,6 +1318,8 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
             KodiType = utils.EmbyTypeMapping[CachedItem["Type"]]
             EmbyType = CachedItem["Type"]
             MediaSources = CachedItem['MediaSources']
+            Source = (native_episode_source(MediaSources, FullPathMod)
+                      if EmbyType == 'Episode' else MediaSources[0])
             IndexMappingVideoEmby = {}
             IndexMappingVideoKodi = {}
             IndexMappingAudioEmby = {}
@@ -1309,7 +1327,7 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
             IndexMappingSubtitleEmby = {}
             IndexMappingSubtitleKodi = {}
 
-            for MediaSourceData in MediaSources:
+            for MediaSourceData in (Source,) if EmbyType == 'Episode' and Source else MediaSources:
                 for IndexKodi, VideoStream in enumerate(MediaSourceData['KodiStreams']['Video']):
                     IndexMappingVideoEmby[str(VideoStream["Index"])] = IndexKodi
                     IndexMappingVideoKodi[IndexKodi] = str(VideoStream["Index"])
@@ -1328,7 +1346,7 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
                     "CanSeek": not bool(KodiType == "channel"),
                     "IsPaused": False,
                     "ItemId": CachedItem['Id'],
-                    "MediaSourceId": CachedItem['MediaSources'][0]["Id"],
+                    "MediaSourceId": (Source or MediaSources[0])["Id"],
                     "PlaySessionId": str(uuid.uuid4()).replace("-", ""),
                     "PositionTicks": 0,
                     "RunTimeTicks": 0,
@@ -1338,9 +1356,9 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
                     "RepeatMode": playerops.RepeatMode[playerops.PlayerId],
                     "IsMuted": Muted
                 },
-                "IntroStartPositionTicks": CachedItem['MediaSources'][0].get("IntroStartPositionTicks", 0),
-                "IntroEndPositionTicks": CachedItem['MediaSources'][0].get("IntroEndPositionTicks", 0),
-                "CreditsPositionTicks": CachedItem['MediaSources'][0].get("CreditsPositionTicks", 0),
+                "IntroStartPositionTicks": Source.get("IntroStartPositionTicks", 0),
+                "IntroEndPositionTicks": Source.get("IntroEndPositionTicks", 0),
+                "CreditsPositionTicks": Source.get("CreditsPositionTicks", 0),
                 "EmbyServer": utils.EmbyServers[CachedItem["ServerId"]],
                 "KodiType": KodiType,
                 "Filename": FullPath,
@@ -1377,6 +1395,15 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
                 return 0, isAddonContent, isDynamic, "", [], {}
 
             KodiType = utils.EmbyTypeMapping[EmbyType]
+            StreamSource = MediaSources[0]
+            if EmbyType == 'Episode':
+                Source = native_episode_source(MediaSources, FullPathMod)
+                if Source:
+                    MediaSourceId = Source['Id']
+                    StreamSource = Source
+                IntroStartPosTicks = Source.get('IntroStartPositionTicks', 0)
+                IntroEndPosTicks = Source.get('IntroEndPositionTicks', 0)
+                CreditsStartPosTicks = Source.get('CreditsPositionTicks', 0)
             QueuedPlayingItem = {
                 "EmbySessionData": {
                     "QueueableMediaTypes": ["Audio", "Video", "Photo"],
@@ -1399,12 +1426,12 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
                 "EmbyServer": EmbyServer,
                 "KodiType": KodiType,
                 "Filename": FullPath,
-                "IndexMappingVideoEmby": MediaSources[0]['IndexMappingVideoEmby'],
-                "IndexMappingVideoKodi": MediaSources[0]['IndexMappingVideoKodi'],
-                "IndexMappingAudioEmby": MediaSources[0]['IndexMappingAudioEmby'],
-                "IndexMappingAudioKodi": MediaSources[0]['IndexMappingAudioKodi'],
-                "IndexMappingSubtitleEmby": MediaSources[0]['IndexMappingSubtitleEmby'],
-                "IndexMappingSubtitleKodi": MediaSources[0]['IndexMappingSubtitleKodi'],
+                "IndexMappingVideoEmby": StreamSource['IndexMappingVideoEmby'],
+                "IndexMappingVideoKodi": StreamSource['IndexMappingVideoKodi'],
+                "IndexMappingAudioEmby": StreamSource['IndexMappingAudioEmby'],
+                "IndexMappingAudioKodi": StreamSource['IndexMappingAudioKodi'],
+                "IndexMappingSubtitleEmby": StreamSource['IndexMappingSubtitleEmby'],
+                "IndexMappingSubtitleKodi": StreamSource['IndexMappingSubtitleKodi'],
                 "SubtitleEnabled": False,
                 "SubtitleIndexKodi": 0
             }
@@ -1413,6 +1440,23 @@ def find_EmbyContent(FullPath, KodiId, KodiType):
         return 0, isAddonContent, isDynamic, "", [], {}
 
     return 0, isAddonContent, isDynamic, "", [], {}
+
+def queued_episode_matches(Item, ServerId, ItemId):
+    Path = Item.get('file')
+    Cached = cache.get_ItemByPath(Path) if Path else None
+    if Cached:
+        return (Cached.get('ServerId') == ServerId and Cached.get('Type') == 'Episode'
+                and str(Cached.get('Id')) == ItemId)
+
+    EmbyDB = dbio.DBOpenRO(ServerId, 'UpNextQueue')
+    try:
+        if Item.get('type') == 'episode' and Item.get('id'):
+            KodiId, KodiType = EmbyDB.get_KodiId_by_EmbyId(ItemId)
+            return KodiType == 'episode' and KodiId == Item['id']
+        return bool(Path and str(EmbyDB.get_mediasource_EmbyID_by_path(Path)) == ItemId)
+    finally:
+        dbio.DBCloseRO(ServerId, 'UpNextQueue')
+
 
 def start_upnext(FullPath):
     global UpNextPlayback
@@ -1441,9 +1485,21 @@ def start_upnext(FullPath):
                     or not xbmc.getCondVisibility(upnext.ADDON_ENABLED)
                     or utils.enableSkipCredits or playerops.GetPlayerFilepath() != FullPath):
                 return False
+            Position = playerops.GetPlaylistPosition(1)
+            Items = playerops.GetPlaylistItems(1)
+            if len(Items) != playerops.GetPlaylistSize(1) or (Position < 0 and Items):
+                return False
+            NextIndex = Position + 1
+            HasSuccessor = NextIndex < len(Items)
+            # Up Next displays our payload but plays the existing successor, if any.
+            if HasSuccessor and not queued_episode_matches(Items[NextIndex], ServerId, ItemId):
+                return False
+            if playerops.GetPlayerFilepath() != FullPath:
+                return False
             if json.loads(xbmc.executeJSONRPC(Request)).get('result') != 'OK':
                 return False
-            UpNextTarget = (ServerId, ItemId, Handoff)
+            if not HasSuccessor:
+                UpNextTarget = ((ServerId, ItemId, Handoff), FullPath, NextIndex)
             return True
 
     upnext.dispatch(PlayingItem, Handoff, publish)
@@ -1452,8 +1508,22 @@ def start_upnext(FullPath):
 def upnext_target(ServerId, ItemId, Handoff, Resolve=None):
     global UpNextTarget
     with utils.SafeLock(PlayerLock):
-        if (UpNextTarget != (ServerId, ItemId, Handoff) or utils.enableSkipCredits
+        if (not UpNextTarget or UpNextTarget[0] != (ServerId, ItemId, Handoff)
+                or utils.enableSkipCredits
                 or not xbmc.getCondVisibility(upnext.ADDON_ENABLED)):
+            return False
+        _, SourcePath, NextIndex = UpNextTarget
+        Url = upnext.play_url(ServerId, ItemId, Handoff)
+        Items = playerops.GetPlaylistItems(1)
+        Position = playerops.GetPlaylistPosition(1)
+        ActivePath = playerops.GetPlayerFilepath()
+        if ActivePath not in ('', SourcePath, Url):
+            UpNextTarget = None
+            return False
+        # At natural EOF Kodi can open the exact queued entry without an active file.
+        if (NextIndex >= len(Items) or Items[NextIndex].get('file') != Url
+                or not (Position == NextIndex or (ActivePath == SourcePath
+                                                   and Position == NextIndex - 1))):
             return False
         if Resolve:
             UpNextTarget = None
