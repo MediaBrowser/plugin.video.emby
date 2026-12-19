@@ -5,10 +5,10 @@ import socket
 import xbmcvfs
 import xbmc
 from dialogs import serverconnect, usersconnect, loginconnect, loginmanual, servermanual
-from helper import utils, playerops, pluginmenu
+from helper import utils, playerops, queue
 from database import library
-from hooks import favorites
-from . import views, api, http
+from hooks import websocket
+from . import views, api, http_common
 
 Disconnect = threading.Lock()
 
@@ -22,10 +22,19 @@ class EmbyServer:
         self.Firstrun = not bool(self.ServerSettings)
         self.ServerData = {'AccessToken': "", 'UserId': "", 'UserName': "", 'UserImageUrl': "", 'ServerName': "", 'ServerId': "", 'ServerUrl': "", 'EmbyConnectExchangeToken': "", 'EmbyConnectUserId': "", 'EmbyConnectUserName': "", 'EmbyConnectAccessToken': "", 'ManualAddress': "", 'RemoteAddress': "", 'LocalAddress': "" ,'AdditionalUsers': {}, "DeviceId": "", "ServerVersion": "", "ServerRemoved": False}
         self.ServerReconnecting = False
-        self.http = http.HTTP(self)
-        self.API = api.API(self)
-        self.Views = views.Views(self)
-        self.library = library.Library(self)
+        self.LibrarySynced = []
+        self.LibrarySyncedKodiDBs = {}
+        self.LibrarySyncedNames = {}
+        self.LibrarySyncedContent = {}
+        self.ViewItems = {}
+        self.WebsocketRunning = [False]
+        self.WebsocketMessageQueue = queue.Queue()
+        self.HTTPThreadsRunningCondition = threading.Condition(threading.Lock())
+        self.http = http_common.HTTPCommon(self.ServerData, self.HTTPThreadsRunningCondition, self.WebsocketRunning, self.WebsocketMessageQueue)
+        self.API = api.API(self.ServerData, self.ViewItems, self.LibrarySyncedNames, self.LibrarySyncedContent, self.LibrarySyncedKodiDBs, self.EmbySession, self.http)
+        self.Views = views.Views(self.ServerData, self.ViewItems, self.LibrarySynced, self.API)
+        self.library = library.Library(self.ServerData, self.API, self.Views, self.LibrarySynced, self.LibrarySyncedNames, self.LibrarySyncedContent, self.LibrarySyncedKodiDBs)
+        self.Websocket = websocket.WebSocket(self.ServerData, self.HTTPThreadsRunningCondition, self.EmbySession, self.API, self.library, self.WebsocketRunning, self.WebsocketMessageQueue)
         self.Online = False
         self.MsgOffline = False
         xbmc.log("EMBY.emby.emby: ---[ INIT EMBYCLIENT: ]---", 1) # LOGINFO
@@ -87,6 +96,11 @@ class EmbyServer:
         playerops.init_RemoteClient(self.ServerData['ServerId'])
         self.Views.update_views()
         self.Views.update_nodes()
+
+        if utils.websocketenabled and not self.WebsocketRunning[0]:
+            self.WebsocketMessageQueue.clear()
+            utils.start_thread(self.Websocket.Message, ())
+
         self.http.start()
         utils.start_thread(self.library.KodiStartSync, (self.Firstrun,))  # start initial sync
         self.Firstrun = False
@@ -106,7 +120,7 @@ class EmbyServer:
             utils.update_SyncPause(self.library.ServerStartingId, True)
             utils.update_SyncPause(self.library.ServerBusyId, False)
             playerops.delete_RemoteClient(self.ServerData['ServerId'], [self.EmbySession[0]['Id']], True)
-            self.EmbySession = []
+            self.EmbySession.clear()
             self.Online = False
 
             with utils.SafeLock(utils.EmbyServerOnlineCondition):
@@ -115,6 +129,9 @@ class EmbyServer:
             self.ShutdownInProgress = False
         else:
             if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): Emby client already closed", 1) # LOGDEBUG
+
+        if utils.websocketenabled:
+            self.WebsocketMessageQueue.put("QUIT")
 
         self.http.stop()
         xbmc.log(f"EMBY.emby.emby: ---<[ STOP EMBYCLIENT: {self.ServerData['ServerId']} ]---", 1) # LOGINFO
@@ -144,7 +161,7 @@ class EmbyServer:
                 LoadedServerSettings = json.loads(FileData)
 
                 if 'ServerId' in LoadedServerSettings and LoadedServerSettings['ServerId']: # file content is valid
-                    self.ServerData = LoadedServerSettings
+                    self.ServerData.update(LoadedServerSettings)
 
             utils.DatabaseFiles[self.ServerData['ServerId']] = xbmcvfs.translatePath(f"special://profile/Database/emby_{self.ServerData['ServerId']}.db")
         else:
@@ -189,7 +206,7 @@ class EmbyServer:
                 del Dialog
 
                 if ConnectionMode == "ListSelection":
-                    isValid, _, _ = self.TestConnections()
+                    isValid, _ = self.TestConnections()
 
                     if isValid:
                         Password = self.UserSelection()
@@ -205,7 +222,7 @@ class EmbyServer:
                     del Dialog
 
                     if self.ServerData['ManualAddress']:
-                        isValid, _, _ = self.TestConnections()
+                        isValid, _ = self.TestConnections()
 
                         if isValid:
                             Password = self.UserSelection()
@@ -229,6 +246,7 @@ class EmbyServer:
             if SignedIn:
                 self.save_credentials()
                 utils.EmbyServers[self.ServerData['ServerId']] = self
+                utils.EmbyServersBan.discard(self.ServerData['ServerId'])
 
                 if self.ServerData['ServerId'] not in utils.EmbyServerIds:
                     utils.EmbyServerIds.append(self.ServerData['ServerId'])
@@ -239,6 +257,7 @@ class EmbyServer:
 
         # re-establish connection
         utils.EmbyServers[self.ServerData['ServerId']] = self
+        utils.EmbyServersBan.discard(self.ServerData['ServerId'])
 
         if self.ServerData['ServerId'] not in utils.EmbyServerIds:
             utils.EmbyServerIds.append(self.ServerData['ServerId'])
@@ -249,28 +268,13 @@ class EmbyServer:
         if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): THREAD: --->[ EstablishExistingConnection ]", 1) # LOGDEBUG
 
         while True:
-            isValid, Resync, SaveConfig = self.TestConnections()
+            isValid, SaveConfig = self.TestConnections()
 
             if isValid:
-                ForceResync = False
-
-                if Resync: # Resync = True when Emby server version has changed upon "utils.EmbyServerVersionResync" threshold
-                    if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): EstablishExistingConnection: init resync", 1) # LOGDEBUG
-                    ForceResync = utils.Dialog.yesno(heading=utils.addon_name, message=utils.Translate(33222)) # final warning
-
-                    if not ForceResync: # final warning
-                        if utils.DebugLog: xbmc.log("EMBY.emby.emby: THREAD (DEBUG): ---<[ EstablishExistingConnection ] resync abort", 1) # LOGDEBUG
-                        return
-
                 if self.ServerHandshake():
                     self.start()
 
-                    if ForceResync:
-                        if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): EstablishExistingConnection: init resync", 1) # LOGDEBUG
-                        self.ServerData["ServerVersion"] = Resync
-                        self.save_credentials()
-                        pluginmenu.factoryreset(True, favorites)
-                    elif SaveConfig:
+                    if SaveConfig:
                         if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): EstablishExistingConnection: Save config", 1) # LOGDEBUG
                         self.save_credentials()
 
@@ -310,20 +314,26 @@ class EmbyServer:
                     utils.EmbyServers[self.ServerData['ServerId']].API.session_logout()
 
                 utils.EmbyServers[self.ServerData['ServerId']].stop()
+                utils.EmbyServersBan.add(self.ServerData['ServerId'])
                 del utils.EmbyServers[self.ServerData['ServerId']]
 
             utils.delFile(f"{utils.FolderAddonUserdata}servers_{self.ServerData['ServerId']}.json")
-            self.EmbySession = []
+            self.EmbySession.clear()
             self.Online = False
 
             with utils.SafeLock(utils.EmbyServerOnlineCondition):
                 utils.EmbyServerOnlineCondition.notify_all()
 
     def ServerHandshake(self):
-        self.EmbySession = self.API.get_device()
+        self.EmbySession.clear()
+        self.EmbySession.extend(self.API.get_device())
 
         if not self.EmbySession:
             xbmc.log(f"EMBY.emby.emby: ---[ SESSION ERROR EMBYCLIENT: {self.ServerData['ServerId']} ] {self.EmbySession} ---", 3) # LOGERROR
+
+            if utils.websocketenabled:
+                self.WebsocketMessageQueue.put("QUIT")
+
             self.http.stop()
             return False
 
@@ -459,16 +469,36 @@ class EmbyServer:
             server = ""
 
             if found_server.get('Address') and found_server.get('EndpointAddress'):
-                server = found_server['EndpointAddress'].split(':')[0]
-                parts = found_server['Address'].split(':')
+                EndpointAddress = found_server['EndpointAddress']
+                Address = found_server['Address']
 
-                if len(parts) > 1:
-                    port_string = parts[len(parts) - 1]
-                    server += f":{port_string}"
-                    server = server.strip()
-                    server = server.lower()
+                if "://" in EndpointAddress:
+                    Scheme, EndpointHost = EndpointAddress.split("://", 1)
+                    EndpointHost = EndpointHost.split("/", 1)[0]
 
-                    if 'http' not in server:
+                    if EndpointHost.startswith("["):
+                        EndBracket = EndpointHost.find("]")
+                        if EndBracket != -1:
+                            server = f"{Scheme}://{EndpointHost[:EndBracket + 1]}"
+                    else:
+                        server = f"{Scheme}://{EndpointHost.rsplit(':', 1)[0]}"
+
+                Address = Address.split("://", 1)[-1].split("/", 1)[0]
+
+                if Address.startswith("["):
+                    EndBracket = Address.find("]")
+                    if EndBracket != -1 and len(Address) > EndBracket + 1 and Address[EndBracket + 1] == ":":
+                        Port = Address[EndBracket + 2:]
+                    else:
+                        Port = ""
+                else:
+                    Port = Address.rsplit(":", 1)[-1] if ":" in Address else ""
+
+                if Port.isdigit():
+                    server += f":{Port}"
+                    server = server.strip().lower()
+
+                    if not server.startswith(("http://", "https://")):
                         server = f"http://{server}"
 
             if not server and not found_server.get('Address'):
@@ -479,12 +509,11 @@ class EmbyServer:
 
     def TestConnections(self):
         if utils.DebugLog: xbmc.log("EMBY.emby.emby (DEBUG): Begin connectToServer", 1) # LOGDEBUG
-        Resync = ""
         SaveConfig = False
 
         for Connection in ("ManualAddress", "LocalAddress", "RemoteAddress"):
             if utils.SystemShutdown or self.ServerData.get('ServerRemoved', False):
-                return False, Resync, SaveConfig
+                return False, SaveConfig
 
             if not self.ServerData[Connection]:
                 xbmc.log(f"EMBY.emby.emby: Skip Emby server connection test: {Connection}", 1) # LOGINFO
@@ -500,35 +529,22 @@ class EmbyServer:
                     continue
 
                 ServerVersion = PublicInfo.get('Version', "")
-                ServerVersionPrevious = self.ServerData.get('ServerVersion', "")
 
                 if ServerVersion:
-                    if ServerVersionPrevious:
-                        if ServerVersionPrevious != ServerVersion:
-                            ServerVersionCompare = get_CompareVersion(ServerVersion)
-                            EmbyServerVersionPreviousCompare = get_CompareVersion(ServerVersionPrevious)
-                            EmbyServerVersionResyncCompare = get_CompareVersion(utils.EmbyServerVersionResync)
-
-                            if (EmbyServerVersionPreviousCompare < EmbyServerVersionResyncCompare <= ServerVersionCompare) or (ServerVersionCompare < EmbyServerVersionResyncCompare <= EmbyServerVersionPreviousCompare):
-                                Resync = ServerVersion
-
-                            self.ServerData["ServerVersion"] = ServerVersion
-                            SaveConfig = True
-                    else:
-                        self.ServerData["ServerVersion"] = ServerVersion
-                        SaveConfig = True
+                    self.ServerData["ServerVersion"] = ServerVersion
+                    SaveConfig = True
 
                 xbmc.log(f"EMBY.emby.emby: Server version: {ServerVersion}", 1) # LOGINFO
                 self.ServerData.update({'RemoteAddress': PublicInfo.get('WanAddress', self.ServerData['RemoteAddress']), 'LocalAddress': PublicInfo.get('LocalAddress', self.ServerData['LocalAddress']), 'ServerName': PublicInfo.get('ServerName'), 'ServerId': PublicInfo.get('Id')})
                 utils.DatabaseFiles[self.ServerData['ServerId']] = xbmcvfs.translatePath(f"special://profile/Database/emby_{self.ServerData['ServerId']}.db")
-                return True, Resync, SaveConfig
+                return True, SaveConfig
 
             self.Views.update_nodes()
             self.ServerData['ServerUrl'] = ""
             continue
 
         xbmc.log("EMBY.emby.emby: Tested all connection modes. Failing server connection", 1) # LOGINFO
-        return False, Resync, SaveConfig
+        return False, SaveConfig
 
     # Download user picture
     def get_UserImage(self,UserData):
@@ -541,13 +557,3 @@ class EmbyServer:
             utils.delFile(iconpath)
             utils.writeFile(iconpath, BinaryData)
             UserData['UserImageUrl'] = iconpath
-
-def get_CompareVersion(Version):
-    CompareVersion = ""
-    SubVersions = Version.split(".")
-
-    for SubVersion in SubVersions:
-        SubVersionInt = int(SubVersion)
-        CompareVersion += f"{SubVersionInt:03d}"
-
-    return int(CompareVersion)

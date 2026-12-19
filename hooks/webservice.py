@@ -1,25 +1,25 @@
 import threading
-from urllib.parse import parse_qsl, unquote_plus
+from urllib.parse import parse_qsl
 import uuid
 import socket
 import re
 import xbmc
-from hooks import favorites
+import xbmcplugin
 from database import dbio
-from emby import metadata, httpcache
-from helper import utils, context, playerops, pluginmenu, player, xmls, queue, cache
+from emby import metadata, httpcache, listitem
+from helper import utils, context, playerops, pluginmenu, player, xmls, queue, cache, upnext
 DefaultVideoSettings = xmls.load_defaultvideosettings()
 SubtitlesLanguageDefault = DefaultVideoSettings.get("SubtitlesLanguage", "").lower()
-EnableSubtitleDefault = DefaultVideoSettings.get('ShowSubtitles', False)
+SubtitleEnableDefault = DefaultVideoSettings.get('ShowSubtitles', False)
 sendOK = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.encode()
 sendNotFound = 'HTTP/1.1 404 Not Found\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.encode()
-sendHeadPicture = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: 0\r\nContent-Type: image/unknown\r\n\r\n'.encode()
-sendHeadAudio = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: 0\r\nContent-Type: audio/unknown\r\nAccept-Ranges: none\r\n\r\n'.encode()
-sendHeadVideo = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: 0\r\nContent-Type: video/unknown\r\nAccept-Ranges: none\r\n\r\n'.encode()
-sendHeadVideoHLS = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: 0\r\nContent-Type: application/vnd.apple.mpegurl\r\nAccept-Ranges: none\r\n\r\n'.encode()
+sendHeadNotImplemented = 'HTTP/1.1 501 Not Implemented\r\nServer: Emby-Next-Gen\r\nConnection: close\r\n\r\n'.encode()
+sendHeadPicture = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Type: image/jpeg\r\nAccept-Ranges: none\r\n\r\n'.encode()
+sendHeadAudio = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Type: audio/unknown\r\nAccept-Ranges: none\r\n\r\n'.encode()
+sendHeadVideo = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Type: video/unknown\r\nAccept-Ranges: none\r\n\r\n'.encode()
+sendHeadVideoHLS = 'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Type: application/vnd.apple.mpegurl\r\nAccept-Ranges: none\r\n\r\n'.encode()
 Running = False
 Socket = None
-KeyBoard = xbmc.Keyboard()
 DelayedContent = {}
 DelayedContentLock = threading.Lock()
 EmbyIdCurrentlyPlaying = 0
@@ -27,7 +27,8 @@ MaxWorkers = utils.WebserviceWorkers
 WorkerQueue = queue.Queue()
 AsyncCommandQueue = queue.Queue()
 DelayedContentCondition = threading.Condition(threading.Lock())
-IdentifierPattern = re.compile(r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
+IdentifierPattern = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+HandoffPattern = re.compile(r"[a-f0-9]{32}")
 xbmc.log(f"EMBY.hooks.webservice: Number of workers {MaxWorkers}", 1) # LOGINFO
 
 # Load binary files once
@@ -113,7 +114,6 @@ def get_MediaHandler(Payload):
 def start():
     global Running
     global Socket
-    Running = True
 
     try: # intercept multiple start by different threads (just precaution)
         LocalSocket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -121,8 +121,15 @@ def start():
         LocalSocket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         LocalSocket.bind(('127.0.0.1', 57342))
         Socket = LocalSocket
+        Running = True
     except Exception as Error:
-        xbmc.log(f"EMBY.hooks.webservice: Socket start (error) {Error}", 1) # LOGINFO
+        xbmc.log(f"EMBY.hooks.webservice: Socket start (error) {Error} / Running: {Running}", 1) # LOGINFO
+        Error = str(Error)
+
+        if ("98" in Error or "Address already in use" in Error) and Running: # Socket was never stopped (sleep), but start anyway on wake (precaution)
+            return True
+
+        Running = False
         return False
 
     if utils.DebugLog: xbmc.log("EMBY.hooks.webservice: Start", 1) # LOGINFO
@@ -184,8 +191,13 @@ def worker_Query(WorkerNumber):  # thread by caller
         if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice: [ worker_Query/{WorkerNumber} ] Incoming Data: {data}", 1) # LOGDEBUG
         IncomingData = data.split(' ', 1)
 
-        if IncomingData[0] in ("PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "DELETE", "LOCK", "UNLOCK"): # webdav methodS, currently not supported
+        if len(IncomingData) != 2:
             client.send(sendNotFound)
+            client.close()
+            continue
+
+        if IncomingData[0] in ("PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "DELETE", "LOCK", "UNLOCK"): # webdav methodS, currently not supported
+            client.send(sendHeadNotImplemented)
             client.close()
             continue
 
@@ -193,7 +205,6 @@ def worker_Query(WorkerNumber):  # thread by caller
         if IncomingData[0] == "EVENT":
             args = IncomingData[1].split(";", 2)
             if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): [ worker_Query/{WorkerNumber} ] {IncomingData[1]}", 1) # LOGDEBUG
-
 
             if args[1] == "specials":
                 client.send(sendOK)
@@ -242,6 +253,13 @@ def worker_Query(WorkerNumber):  # thread by caller
                 client.close()
                 context.gotoartist()
                 if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: [ worker_Query/{WorkerNumber} ] event gotoartist", 1) # LOGDEBUG
+                continue
+
+            if args[1] == "gotoalbumartist":
+                client.send(sendOK)
+                client.close()
+                context.gotoalbumartist()
+                if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: [ worker_Query/{WorkerNumber} ] event gotoalbumartist", 1) # LOGDEBUG
                 continue
 
             if args[1] == "similarshow":
@@ -358,55 +376,31 @@ def worker_Query(WorkerNumber):  # thread by caller
 
             # no delay
             params = args[2]
-
-            if params.endswith("/&reload="):
-                params = params[:-9]
-            elif params.endswith("/"):
-                params = params[:-1]
-
-            Handle = args[1]
             Query = params[1:]
+            ParamPairs = parse_qsl(Query, keep_blank_values=True)
 
-            if is_play_query(Query):
-                params = get_play_params(Query)
-
+            if ('mode', 'play') in ParamPairs:
+                params = get_play_params(Query, ParamPairs)
                 if not params:
                     client.send(sendNotFound)
                     client.close()
                     continue
             else:
-                params = dict(parse_qsl(Query, keep_blank_values=True))
+                if params.endswith("/&reload="):
+                    params = params[:-9]
+                elif params.endswith("/"):
+                    params = params[:-1]
 
+                params = dict(parse_qsl(params[1:]))
+
+            Handle = args[1]
             mode = params.get('mode', "")
             ServerId = params.get('server', "")
 
             if mode == 'search':  # Simple commands
+                pluginmenu.Search(Handle, params.get('id'), params.get('parentid'), params.get('content'), ServerId, params.get('libraryid'), params.get('contentsupported', ""))
                 client.send(sendOK)
                 client.close()
-    #            xbmc.executebuiltin('Dialog.Close(all,true),true')
-                KeyBoard.setDefault('')
-                KeyBoard.setHeading("Search term")
-                KeyBoard.doModal()
-                SearchTerm = ""
-
-                if KeyBoard.isConfirmed():
-                    SearchTerm = KeyBoard.getText()
-
-                if SearchTerm:
-                    pluginmenu.SearchTerm = SearchTerm
-                    CacheId1 = f"0Search0{ServerId}0"
-                    CacheId2 = f"0Search0{ServerId}0{utils.maxnodeitems}"
-
-                    # Delete cache from previous search
-                    if "All" in cache.QueryCache:
-                        if CacheId1 in cache.QueryCache["All"]:
-                            cache.QueryCache["All"][CacheId1][0] = False
-                        elif CacheId2 in cache.QueryCache["All"]:
-                            cache.QueryCache["All"][CacheId2][0] = False
-
-                    utils.ActivateWindow("videos", f"plugin://plugin.service.emby-next-gen/?id=0&mode=browse&query=Search&server={ServerId}&parentid=0&content=All&libraryid=0")
-
-                if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: [ worker_Query/{WorkerNumber} ] event search", 1) # LOGDEBUG
                 continue
 
             if mode == 'settings':  # Simple commands
@@ -438,7 +432,7 @@ def worker_Query(WorkerNumber):  # thread by caller
             if mode == 'databasereset':  # Simple commands
                 client.send(sendOK)
                 client.close()
-                pluginmenu.databasereset(favorites)
+                pluginmenu.databasereset()
                 if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: [ worker_Query/{WorkerNumber} ] event databasereset", 1) # LOGDEBUG
                 continue
 
@@ -457,10 +451,30 @@ def worker_Query(WorkerNumber):  # thread by caller
                 continue
 
             if mode == 'play':
+                ItemId = params['item']
+                Handoff = params.get('upnext')
+                if ServerId not in utils.EmbyServers:
+                    client.send(sendNotFound)
+                    client.close()
+                    continue
+
+                Server = utils.EmbyServers[ServerId]
+                if Handoff:
+                    Played = (args[0] == 'video' and Handle.isascii() and Handle.isdecimal()
+                              and resolve_upnext(int(Handle), ServerId, ItemId, Handoff, Server))
+                    client.send(sendOK if Played else sendNotFound)
+                    client.close()
+                    continue
+
                 client.send(sendOK)
                 client.close()
-                player.PlaylistRemoveItem = playerops.GetPlaylistPosition(1)
-                playerops.PlayEmby((params.get('item'),), "PlayNow", -1, -1, utils.EmbyServers[ServerId], 0)
+                # Only the legacy integration URL was a queue placeholder.
+                Position = playerops.GetPlaylistPosition(1)
+                if Position >= 0:
+                    Items = playerops.GetPlaylistItems(1)
+                    if Position < len(Items) and Items[Position].get('file') == f'plugin://plugin.service.emby-next-gen/?{Query}':
+                        player.PlaylistRemoveItem = Position
+                playerops.PlayEmby(True, (ItemId,), "PlayNow", -1, -1, Server.ServerData, Server.API, 0)
                 if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: [ worker_Query/{WorkerNumber} ] event play", 1) # LOGDEBUG
                 continue
 
@@ -469,12 +483,12 @@ def worker_Query(WorkerNumber):  # thread by caller
                 query = params.get("query")
 
                 if query not in ("NodesDynamic", "NodesSynced"):
-                    if not wait_for_Embyserver(client, ServerId):
+                    if not wait_for_Embyserver(client, ServerId, None):
                         client.close()
                         continue
 
                 if query:
-                    pluginmenu.browse(Handle, params.get('id'), query, params.get('parentid'), params.get('content'), ServerId, params.get('libraryid'), params.get('contentsupported', ""))
+                    pluginmenu.browse(Handle, params.get('id'), query, params.get('parentid'), params.get('content'), ServerId, params.get('libraryid'), params.get('contentsupported', ""), params.get('SearchTerm', ""))
             elif mode == 'playlist':
                 pluginmenu.get_playlist(Handle, ServerId, params['mediatype'], params.get('id', ""))
             elif mode == 'nextepisodes':
@@ -491,8 +505,6 @@ def worker_Query(WorkerNumber):  # thread by caller
                 pluginmenu.get_inprogress_mixed(Handle)
             elif mode == 'recentlyaddedmusicvideoalbums':
                 pluginmenu.get_recentlyadded_musicvideosalbums(Handle, params.get('libraryname'))
-            elif mode == 'remotepictures':
-                pluginmenu.remotepictures(Handle, params.get('position'))
             else:  # 'listing'
                 pluginmenu.listing(Handle, args[0])
 
@@ -500,9 +512,8 @@ def worker_Query(WorkerNumber):  # thread by caller
             client.close()
             continue
 
-        IncomingData[1] = IncomingData[1].split(' ', 1)[0]
-
         # Detect content type
+        IncomingData[1] = IncomingData[1].split(' ', 1)[0]
         isPicture = False
         isAudio = False
         isVideo = False
@@ -524,15 +535,18 @@ def worker_Query(WorkerNumber):  # thread by caller
             if IncomingData[0] == "GET":
                 GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo)
             elif IncomingData[0] == "HEAD":
-                if isPicture:
-                    client.send(sendHeadPicture)
-                elif isAudio:
-                    client.send(sendHeadAudio)
-                else:
-                    if PayloadLower.startswith("/dynamic/"): # set hls mimetype, as content lookup requests are disabled -> listitem.setContentLookup(False)
-                        client.send(sendHeadVideoHLS)
+                if isPicture or isAudio:
+                    MimeType, _ = utils.get_MimeType(Payload)
+
+                    if not MimeType:
+                        if isPicture:
+                            client.send(sendHeadPicture)
+                        elif isAudio:
+                            client.send(sendHeadAudio)
                     else:
-                        client.send(sendHeadVideo)
+                        client.send(f'HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Type: {MimeType}\r\nAccept-Ranges: none\r\n\r\n'.encode())
+                else: # Send a neutral mime type, otherwise not possible to change it after head request (multi content selection, and transcoding)
+                    client.send(sendHeadVideo)
             else:
                 xbmc.log(f"EMBY.hooks.webservice: Unknown method: {IncomingData[0]}", 1) # LOGINFO
                 client.send(sendOK)
@@ -543,40 +557,53 @@ def worker_Query(WorkerNumber):  # thread by caller
 
     if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: ---<[ worker_Query/{WorkerNumber} ] not running", 1) # LOGDEBUG
 
-def is_play_query(Query):
-    for Param in Query.split("&"):
-        Key, Separator, Value = Param.partition("=")
-
-        if Separator and unquote_plus(Key) == "mode" and unquote_plus(Value) == "play":
-            return True
-
-    return False
-
-def get_play_params(Query):
-    if any(Character == ";" or Character.isspace() or ord(Character) < 32 or ord(Character) == 127 for Character in Query):
+def get_play_params(Query, ParamPairs):
+    if any(Char == ';' or Char.isspace() or ord(Char) < 32 or ord(Char) == 127 for Char in Query):
         return None
 
-    ParamPairs = parse_qsl(Query, keep_blank_values=True)
-
-    if len(ParamPairs) != 3:
-        return None
-
-    Params = {}
-
-    for Key, Value in ParamPairs:
-        if Key not in ("mode", "server", "item") or Key in Params:
+    Params = dict(ParamPairs)
+    Keys = {'mode', 'server', 'item'}
+    if 'upnext' in Params:
+        Keys.add('upnext')
+        if not HandoffPattern.fullmatch(Params['upnext']):
             return None
 
-        Params[Key] = Value
-
-    if (
-        Params.get("mode") != "play"
-        or not IdentifierPattern.fullmatch(Params.get("server", ""))
-        or not IdentifierPattern.fullmatch(Params.get("item", ""))
-    ):
+    if (len(ParamPairs) != len(Keys) or Params.keys() != Keys or Params['mode'] != 'play'
+            or not IdentifierPattern.fullmatch(Params['server'])
+            or not upnext.EMBY_ITEM_ID.fullmatch(Params['item'])):
         return None
 
     return Params
+
+
+def resolve_upnext(Handle, ServerId, ItemId, Handoff, Server):
+    if not player.upnext_target(ServerId, ItemId, Handoff):
+        return False
+
+    # Resolve the original playlist entry instead of starting a second Player.Open.
+    try:
+        EmbyDB = dbio.DBOpenRO(ServerId, 'UpNext')
+        try:
+            KodiId, KodiType = EmbyDB.get_KodiId_by_EmbyId(ItemId)
+        finally:
+            dbio.DBCloseRO(ServerId, 'UpNext')
+
+        if KodiId and KodiType == 'episode':
+            ListItem = player.load_KodiItem('UpNext', KodiId, KodiType, None, 0)
+        else:
+            Item = Server.API.get_Item(ItemId, ('Episode',), True, False, True)
+            if Item.get('Type') != 'Episode' or str(Item.get('Id')) != ItemId:
+                return False
+            listitem.set_ListItem(Item, ServerId)
+            cache.add_Item(Item, ServerId)
+            ListItem = Item.get('ListItem')
+
+        return bool(ListItem and player.upnext_target(
+            ServerId, ItemId, Handoff, lambda: xbmcplugin.setResolvedUrl(Handle, True, ListItem)))
+    except Exception:
+        xbmc.log('EMBY.hooks.webservice: Up Next playback resolution failed', 2)
+        return False
+
 
 def LoadISO(MetaData, client): # native content
     player.MultiselectionDone = True
@@ -586,7 +613,7 @@ def LoadISO(MetaData, client): # native content
         Path = Path.replace('\\\\', "smb://", 1).replace('\\\\', "\\").replace('\\', "/")
 
     MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['Path'] = Path
-    ListItem = player.load_KodiItem("LoadISO", MetaData['KodiId'], MetaData['Type'], Path)
+    ListItem = player.load_KodiItem("LoadISO", MetaData['KodiId'], MetaData['KodiType'], None, 0)
 
     if not ListItem:
         client.send(sendOK)
@@ -600,6 +627,15 @@ def build_Path(MetaData, Data):
         Parameter = "&"
     else:
         Parameter = "?"
+
+    _, Format = utils.get_MimeType(MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['Path'])
+
+
+    if Format != "unknown":
+
+        Data = Data.replace("/stream?", f"/stream.{Format}?")
+
+
 
     Path = f"{utils.EmbyServers[MetaData['ServerId']].ServerData['ServerUrl']}/emby/{Data}{Parameter}MediaSourceId={MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['Id']}&PlaySessionId={MetaData['PlaySessionId']}&DeviceId={utils.EmbyServers[MetaData['ServerId']].ServerData['DeviceId']}&api_key={utils.EmbyServers[MetaData['ServerId']].ServerData['AccessToken']}"
     return Path
@@ -682,15 +718,15 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
         client.send(sendNotFound)
         return
 
-    MetaData['ETag'] = f'{str(uuid.uuid4()).replace("-", "")}{Payload[-5:]}'
-
     if isPicture and MetaData['ServerId'] not in utils.EmbyServers:
         client.send(sendNotFound)
         return
 
-    if MetaData['Type'] in ("movie", "episode", "musicvideo", "tvchannel", "video"):
+    MetaData['ETag'] = f'{str(uuid.uuid4()).replace("-", "")}{Payload[-5:]}'
+
+    if MetaData['KodiType'] in ("movie", "episode", "musicvideo", "tvchannel", "video"):
         playerops.PlayerId = 1
-    elif MetaData['Type'] == "audio":
+    elif MetaData['KodiType'] == "audio":
         playerops.PlayerId = 0
 
     # Set player id
@@ -701,15 +737,18 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
         player.set_PlayerId({"player": {"playerid": 0}})
 
     # Waiting for Emby connection:
-    if not wait_for_Embyserver(client, MetaData['ServerId']):
+    if not wait_for_Embyserver(client, MetaData['ServerId'], MetaData):
         return
 
-    if MetaData['Type'] == 'picture':
+    if MetaData['KodiType'] == 'picture':
         if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): Load artwork: {Payload}", 1) # LOGDEBUG
 
         if not MetaData['Overlay']:
             try:
-                BinaryData, ContentType, _ = utils.EmbyServers[MetaData['ServerId']].API.get_Image_Binary(MetaData['EmbyId'], MetaData['ImageType'], MetaData['ImageIndex'], MetaData['ImageTag'], False)
+                ImageArgs = (MetaData['EmbyId'], MetaData['ImageType'], MetaData['ImageIndex'], MetaData['ImageTag'], False)
+                if MetaData['Format']:
+                    ImageArgs += (MetaData['Format'],)
+                BinaryData, ContentType, _ = utils.EmbyServers[MetaData['ServerId']].API.get_Image_Binary(*ImageArgs)
             except Exception:
                 client.send(sendNotFound)
                 return
@@ -719,19 +758,18 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
                 return
         else:
             BinaryData, ContentType, _ = utils.image_overlay(MetaData['ImageTag'], MetaData['ServerId'], MetaData['EmbyId'], MetaData['ImageType'], MetaData['ImageIndex'], MetaData['Overlay'])
-
         client.send(f"HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: {len(BinaryData)}\r\nContent-Type: {ContentType}\r\nAccept-Ranges: none\r\n\r\n".encode() + BinaryData)
         if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): Loaded Delayed Content for {Payload}", 1) # LOGDEBUG
         return
 
-    if MetaData['Type'] == 'audio':
+    if MetaData['KodiType'] == 'audio':
         set_QueuedPlayingItem(MetaData, None)
         send_redirect(client, MetaData, f"audio/{MetaData['EmbyId']}/stream?static=true")
         return
 
     EmbyIdCurrentlyPlaying = MetaData['EmbyId']
 
-    if MetaData['Type'] == 'tvchannel':
+    if MetaData['KodiType'] == 'tvchannel':
         MediasourceId, LiveStreamId, PlaySessionId, Container = utils.EmbyServers[MetaData['ServerId']].API.open_livestream(MetaData['EmbyId'])
 
         if not Container:
@@ -743,7 +781,7 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
         MetaData['LiveStreamId'] = LiveStreamId
         set_QueuedPlayingItem(MetaData, PlaySessionId)
 
-        if utils.transcode_livetv_video or utils.transcode_livetv_audio:
+        if utils.webservicemode == "http" and (utils.transcode_livetv_video or utils.transcode_livetv_audio):
             TranscodingVideoBitrate = ""
             TranscodingAudioBitrate = ""
 
@@ -760,33 +798,33 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
                 TranscodingAudioCodec = "copy"
 
             if LiveStreamId:
-                send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/stream.ts?VideoCodec={TranscodingVideoCodec}&AudioCodec={TranscodingAudioCodec}&LiveStreamId={LiveStreamId}{TranscodingVideoBitrate}{TranscodingAudioBitrate}")
+                send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/stream.ts?VideoCodec={TranscodingVideoCodec}&AudioCodec={TranscodingAudioCodec}&LiveStreamId={LiveStreamId}{TranscodingVideoBitrate}{TranscodingAudioBitrate}")
             else:
-                send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/stream.ts?VideoCodec={TranscodingVideoCodec}&AudioCodec={TranscodingAudioCodec}{TranscodingVideoBitrate}{TranscodingAudioBitrate}")
+                send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/stream.ts?VideoCodec={TranscodingVideoCodec}&AudioCodec={TranscodingAudioCodec}{TranscodingVideoBitrate}{TranscodingAudioBitrate}")
         else:
             if LiveStreamId:
-                send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/stream?static=true&LiveStreamId={LiveStreamId}")
+                send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/stream?static=true&LiveStreamId={LiveStreamId}")
             else:
-                send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/stream?static=true")
+                send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/stream?static=true")
 
         return
 
-    if MetaData['Type'] == 'channel':
+    if MetaData['KodiType'] == 'channel':
         set_QueuedPlayingItem(MetaData, None)
-        send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/main.m3u8")
+        send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/main.m3u8")
         return
 
     # Cinnemamode
-    if not utils.RemoteMode and ((utils.enableCinemaMovies and MetaData['Type'] == "movie") or (utils.enableCinemaEpisodes and MetaData['Type'] == "episode")) and player.VideoPlayback not in ("TRAILER", "CONTENT", "TRAILERCANCEL"):
+    if not utils.RemoteMode and ((utils.enableCinemaMovies and MetaData['KodiType'] == "movie") or (utils.enableCinemaEpisodes and MetaData['KodiType'] == "episode")) and player.VideoPlayback not in ("TRAILER", "CONTENT", "TRAILERCANCEL", "THEME", "THEMEINIT"):
 
         if not MetaData['isDynamic']:
             videoDB = dbio.DBOpenRO("video", "http_Query")
-            Progress = videoDB.get_Progress_by_KodiType_KodiId(MetaData['Type'], MetaData['KodiId'])
+            Progress = videoDB.get_Progress_by_KodiType_KodiId(MetaData['KodiType'], MetaData['KodiId'])
             dbio.DBCloseRO("video", "http_Query")
         else:
             Progress = 0
 
-        if not Progress and player.VideoPlayback in ("READY", "THEME"):
+        if not Progress and player.VideoPlayback == "READY":
             player.PlaylistIndexContent = playerops.GetPlaylistPosition(1)
             PlayTrailer = True
 
@@ -823,8 +861,6 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
     if metadata.MediaSourceContextMenu != -1: # Multiversion content played via contextmenu
         MetaData['SelectionIndexMediaSource'] = metadata.MediaSourceContextMenu
         metadata.MediaSourceContextMenu = -1
-    elif utils.SelectDefaultVideoversion: # Autoselect mediasource by default version
-        MetaData['SelectionIndexMediaSource'] = 0
     elif utils.AutoSelectHighestResolution: # Autoselect mediasource by highest resolution
         HighestResolution = 0
         MetaData['SelectionIndexMediaSource'] = 0
@@ -839,10 +875,13 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
 
         Selection = []
 
-        for MediaSource in MetaData['MediaSources']:
-            Selection.append(f"{MediaSource[0]['Name']} - {utils.SizeToText(float(MediaSource[0]['Size']))} - {MediaSource[0]['Path']}")
+        if player.VideoPlayback not in ("THEME", "THEMEINIT"):
+            for MediaSource in MetaData['MediaSources']:
+                Selection.append(f"{MediaSource[0]['Name']} - {utils.SizeToText(float(MediaSource[0]['Size']))} - {MediaSource[0]['Path']}")
 
-        MetaData['SelectionIndexMediaSource'] = utils.Dialog.select(utils.Translate(33453), Selection)
+            MetaData['SelectionIndexMediaSource'] = utils.Dialog.select(utils.Translate(33453), Selection)
+        else:
+            MetaData['SelectionIndexMediaSource'] = 0
 
         if MetaData['SelectionIndexMediaSource'] == -1: # Cancel
             set_DelayedContent(MetaData['ETag'], get_MediaHandler(MetaData['Payload']), 1, MetaData['KodiId'])
@@ -863,27 +902,26 @@ def SubTitlesAdd(MetaData):
         return
 
     CounterSubTitle = 0
-    DefaultSubtitlePath = ""
-    EnableSubtitle = False
-    ExternalSubtitle = False
+    SubtitleEnable = False
+    SubtitleIndexSelect = -1
+    FileSettings = None
+    SubtitleAdded = False
+
+    # Get Subtitle Settings
+    if not MetaData['isDynamic']:
+        videoDB = dbio.DBOpenRO("video", "SubTitlesAdd")
+        FileSettings = videoDB.get_FileSettings(MetaData['KodiFileId'])
+        dbio.DBCloseRO("video", "SubTitlesAdd")
+
+        if FileSettings:
+            SubtitleEnable = bool(FileSettings[9])
+            SubtitleIndexSelect = FileSettings[7]
+        else:
+            SubtitleEnable = SubtitleEnableDefault
 
     for Subtitle in MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][3]:
         if Subtitle['external']:
             CounterSubTitle += 1
-            ExternalSubtitle = True
-
-            # Get Subtitle Settings
-            if not MetaData['isDynamic']:
-                videoDB = dbio.DBOpenRO("video", "http_Query")
-                FileSettings = videoDB.get_FileSettings(MetaData['KodiFileId'])
-                dbio.DBCloseRO("video", "http_Query")
-            else:
-                FileSettings = []
-
-            if FileSettings:
-                EnableSubtitle = bool(FileSettings[9])
-            else:
-                EnableSubtitle = EnableSubtitleDefault
 
             if Subtitle['language']:
                 SubtileLanguage = Subtitle['language']
@@ -901,26 +939,25 @@ def SubTitlesAdd(MetaData):
                 Path = f"{utils.FolderEmbyTemp}{utils.valid_Filename(f'{CounterSubTitle}.{SubtileLanguage}.{SubtitleCodec}')}"
                 utils.writeFile(Path, BinaryData)
                 del BinaryData
+                SubtitleIndexAdded = playerops.AddSubtitle(Path)
+                SubtitleAdded = True
 
-                if SubtitlesLanguageDefault in Subtitle['DisplayTitle'].lower():
-                    DefaultSubtitlePath = Path
+                if SubtitleIndexSelect == -1:
+                    if SubtitlesLanguageDefault == "forced_only":
+                        if Subtitle.get('Forced', False):
+                            SubtitleIndexSelect = SubtitleIndexAdded
+                    elif SubtitlesLanguageDefault in Subtitle['DisplayTitle'].lower() or SubtitlesLanguageDefault in Subtitle['language'].lower():
+                        SubtitleIndexSelect = SubtitleIndexAdded
 
-                    if SubtitlesLanguageDefault == "forced_only" and "forced" in Subtitle['DisplayTitle'].lower():
-                        DefaultSubtitlePath = Path
-                    else:
-                        playerops.AddSubtitle(Path)
-                else:
-                    playerops.AddSubtitle(Path)
-
-    if ExternalSubtitle:
-        if DefaultSubtitlePath:
-            playerops.AddSubtitle(DefaultSubtitlePath)
-
-        playerops.SetSubtitle(EnableSubtitle)
+    if SubtitleIndexSelect != -1:
+        playerops.SelectSubtitle(SubtitleIndexSelect)
+        playerops.EnableSubtitle(SubtitleEnable)
+    elif SubtitleAdded:
+        playerops.EnableSubtitle(False)
 
 def LoadData(MetaData, client):
     # Check transcoding
-    if MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][1] and MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][2]:
+    if utils.webservicemode == "http" and MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][1] and MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][2]:
         VideoCodec = MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][1][MetaData['SelectionIndexVideoStream']]['Codec']
         AudioCodec = MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][2][MetaData['SelectionIndexAudioStream']]['Codec']
         VideoResolutionWidth = MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][1][MetaData['SelectionIndexVideoStream']]['Width']
@@ -1024,42 +1061,43 @@ def LoadData(MetaData, client):
 
             if StatusCode != 200:
                 set_QueuedPlayingItem(MetaData, None)
-                send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/main.m3u8?VideoCodec={utils.TranscodeFormatVideo}&AudioCodec={utils.TranscodeFormatAudio}&TranscodeReasons=DirectPlayError")
+                send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/main.m3u8?VideoCodec={utils.TranscodeFormatVideo}&AudioCodec={utils.TranscodeFormatAudio}&TranscodeReasons=DirectPlayError")
                 return
 
         set_QueuedPlayingItem(MetaData, None)
-        send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/stream?static=true")
+        send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/stream?static=true")
         AsyncCommandQueue.put((("SUBTITLE", MetaData),))
         return
 
     # Transcoding content
-    if len(MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][2]) > 1 and utils.transcode_select_audiostream:
-        if add_DelayedContent(MetaData, client):
-            return
+    if player.VideoPlayback not in ("THEME", "THEMEINIT"):
+        if len(MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][2]) > 1 and utils.transcode_select_audiostream:
+            if add_DelayedContent(MetaData, client):
+                return
 
-        Selection = []
+            Selection = []
 
-        for AudioStreams in MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][2]:
-            Selection.append(AudioStreams['DisplayTitle'])
+            for AudioStreams in MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][2]:
+                Selection.append(AudioStreams['DisplayTitle'])
 
-        MetaData['SelectionIndexAudioStream'] = utils.Dialog.select(heading=utils.Translate(33642), list=Selection)
+            MetaData['SelectionIndexAudioStream'] = utils.Dialog.select(heading=utils.Translate(33642), list=Selection)
 
-    if len(MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][3]):  # Subtitle) >= 1:
-        if add_DelayedContent(MetaData, client):
-            return
+        if len(MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][3]):  # Subtitle) >= 1:
+            if add_DelayedContent(MetaData, client):
+                return
 
-        Selection = [utils.Translate(33702)]
+            Selection = [utils.Translate(33702)]
 
-        for SubTitle in MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][3]:  # Subtitle:
-            Selection.append(SubTitle['DisplayTitle'])
+            for SubTitle in MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][3]:  # Subtitle:
+                Selection.append(SubTitle['DisplayTitle'])
 
-        MetaData['SelectionIndexSubtitleStream'] = utils.Dialog.select(heading=utils.Translate(33484), list=Selection) - 1
+            MetaData['SelectionIndexSubtitleStream'] = utils.Dialog.select(heading=utils.Translate(33484), list=Selection) - 1
 
     MetaData['SelectionIndexAudioStream'] = max(MetaData['SelectionIndexAudioStream'], 0)
     TranscodingAudioBitrate = f"&AudioBitrate={utils.audioBitrate}"
     TranscodingVideoBitrate = f"&VideoBitrate={utils.videoBitrate}"
 
-    if MetaData['SelectionIndexSubtitleStream'] != -1:
+    if MetaData['SelectionIndexSubtitleStream'] >= 0:
         Subtitle = f"&SubtitleStreamIndex={MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][3][MetaData['SelectionIndexSubtitleStream']]['Index']}"
     else:
         Subtitle = ""
@@ -1082,7 +1120,7 @@ def LoadData(MetaData, client):
         TranscodingAudioCodec = "&AudioCodec=copy"
 
     set_QueuedPlayingItem(MetaData, None)
-    send_redirect(client, MetaData, f"videos/{MetaData['EmbyId']}/main.m3u8?TranscodeReasons={MetaData['TranscodeReasons']}{TranscodingVideoCodec}{TranscodingVideoResolution}{TranscodingAudioCodec}{TranscodingVideoBitrate}{TranscodingAudioBitrate}{Audio}{Subtitle}")
+    send_redirect(client, MetaData, f"{MetaData['EmbyStreamType']}/{MetaData['EmbyId']}/main.m3u8?TranscodeReasons={MetaData['TranscodeReasons']}{TranscodingVideoCodec}{TranscodingVideoResolution}{TranscodingAudioCodec}{TranscodingVideoBitrate}{TranscodingAudioBitrate}{Audio}{Subtitle}")
 
     if MetaData['SelectionIndexSubtitleStream'] >= 0:
         AsyncCommandQueue.put((("SUBTITLE", MetaData),))
@@ -1126,12 +1164,43 @@ def set_QueuedPlayingItem(MetaData, PlaySessionId):
     else:
         FilePath = MetaData['MediaSources'][0][0]['Path']
 
+    player.QueuedPlayingItem = {
+        "EmbySessionData": {
+            "QueueableMediaTypes": ["Audio", "Video", "Photo"],
+            "CanSeek": True,
+            "IsPaused": False,
+            "ItemId": int(MetaData["EmbyId"]),
+            "MediaSourceId": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["Id"],
+            "PositionTicks": 0,
+            "RunTimeTicks": 0,
+            "VolumeLevel": player.Volume,
+            "PlaybackRate": playerops.PlaybackRate[MetaData["PlayerId"]],
+            "Shuffle": playerops.Shuffled[MetaData["PlayerId"]],
+            "RepeatMode": playerops.RepeatMode[MetaData["PlayerId"]],
+            "IsMuted": player.Muted
+        },
+        "IntroStartPositionTicks": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IntroStartPositionTicks"],
+        "IntroEndPositionTicks": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IntroEndPositionTicks"],
+        "CreditsPositionTicks": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["CreditsPositionTicks"],
+        "EmbyServer": utils.EmbyServers[MetaData["ServerId"]],
+        "KodiType": MetaData["KodiType"],
+        "Filename": FilePath,
+        "IndexMappingVideoEmby": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IndexMappingVideoEmby"],
+        "IndexMappingVideoKodi": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IndexMappingVideoKodi"],
+        "IndexMappingAudioEmby": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IndexMappingAudioEmby"],
+        "IndexMappingAudioKodi": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IndexMappingAudioKodi"],
+        "IndexMappingSubtitleEmby": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IndexMappingSubtitleEmby"],
+        "IndexMappingSubtitleKodi": MetaData["MediaSources"][MetaData["SelectionIndexMediaSource"]][0]["IndexMappingSubtitleKodi"],
+        "SubtitleEnabled": False,
+        "SubtitleIndexKodi": 0
+    }
+
     if PlaySessionId:
         MetaData['PlaySessionId'] = PlaySessionId
-        player.QueuedPlayingItem = [{'QueueableMediaTypes': ["Audio", "Video", "Photo"], 'CanSeek': True, 'IsPaused': False, 'ItemId': int(MetaData['EmbyId']), 'MediaSourceId': MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['Id'], 'PositionTicks': 0, 'RunTimeTicks': 0, 'VolumeLevel': player.Volume, 'PlaybackRate': player.PlaybackRate[MetaData["PlayerId"]], 'Shuffle': player.Shuffled[MetaData["PlayerId"]], 'RepeatMode': player.RepeatMode[MetaData["PlayerId"]], 'IsMuted': player.Muted, 'PlaySessionId': MetaData['PlaySessionId'], "LiveStreamId": MetaData['LiveStreamId']}, MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IntroStartPositionTicks'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IntroEndPositionTicks'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['CreditsPositionTicks'], utils.EmbyServers[MetaData['ServerId']], MetaData["PlayerId"], MetaData['Type'], FilePath]
+        player.QueuedPlayingItem["EmbySessionData"].update({'PlaySessionId': MetaData['PlaySessionId'], "LiveStreamId": MetaData["LiveStreamId"]})
     else:
         MetaData['PlaySessionId'] = str(uuid.uuid4()).replace("-", "")
-        player.QueuedPlayingItem = [{'QueueableMediaTypes': ["Audio", "Video", "Photo"], 'CanSeek': True, 'IsPaused': False, 'ItemId': int(MetaData['EmbyId']), 'MediaSourceId': MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['Id'], 'PositionTicks': 0, 'RunTimeTicks': 0, 'VolumeLevel': player.Volume, 'PlaybackRate': player.PlaybackRate[MetaData["PlayerId"]], 'Shuffle': player.Shuffled[MetaData["PlayerId"]], 'RepeatMode': player.RepeatMode[MetaData["PlayerId"]], 'IsMuted': player.Muted, 'PlaySessionId': MetaData['PlaySessionId']}, MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IntroStartPositionTicks'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['IntroEndPositionTicks'], MetaData['MediaSources'][MetaData['SelectionIndexMediaSource']][0]['CreditsPositionTicks'], utils.EmbyServers[MetaData['ServerId']], MetaData["PlayerId"], MetaData['Type'], FilePath]
+        player.QueuedPlayingItem["EmbySessionData"]['PlaySessionId'] = MetaData['PlaySessionId']
 
 def add_DelayedContent(MetaData, client):
     if not MetaData['DelayedContentSet']:
@@ -1165,24 +1234,64 @@ def set_DelayedContent(ETag, Data, Index, KodiId):
     with utils.SafeLock(DelayedContentCondition):
         DelayedContentCondition.notify_all()
 
-def wait_for_Embyserver(client, ServerId):
-    with utils.SafeLock(utils.EmbyServerOnlineCondition):
-        while ServerId not in utils.EmbyServers or not utils.EmbyServers[ServerId].library.SettingsLoaded:
-            if utils.DebugLog: xbmc.log("EMBY.hooks.webservice (DEBUG): CONDITION: --->[ EmbyServerOnlineCondition ]", 1)
-            Wait = 30
+def wait_for_Embyserver(client, ServerId, MetaData):
+    if ServerId in utils.EmbyServersBan:
+        if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): [ EmbyServerOnlineCondition ] {ServerId} server banned", 1)
+        client.send(sendNotFound)
+        return False
 
-            while Wait > 0:
+    with utils.SafeLock(utils.EmbyServerOnlineCondition):
+        CounterRetry = 0
+
+        while ServerId not in utils.EmbyServers or not utils.EmbyServers[ServerId].library.SettingsLoaded:
+            if not CounterRetry:
+                if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): CONDITION: --->[ EmbyServerOnlineCondition ] {ServerId}", 1)
+
+                if not CounterRetry and MetaData:
+                    add_DelayedContent(MetaData, client)
+
+            CounterOnlineCondintion = 0
+
+            while CounterOnlineCondintion < 40: # 4 Seconds timeout
                 if utils.EmbyServerOnlineCondition.wait(timeout=0.1):
                     break
 
-                Wait -= 1
+                CounterOnlineCondintion += 1
 
-            if utils.DebugLog: xbmc.log("EMBY.hooks.webservice (DEBUG): CONDITION: ---<[ EmbyServerOnlineCondition ]", 1)
+            CounterRetry += 1
 
             if utils.SystemShutdown:
-                xbmc.log(f"EMBY.hooks.webservice: Kodi shutdown while waiting for Emby connection... {ServerId}", 1)
-                client.send(sendNotFound)
+                if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): CONDITION: ---<[ EmbyServerOnlineCondition ] {ServerId} Kodi shutdown", 1)
+
+                if CounterRetry > 0 and MetaData:
+                    set_DelayedContent(MetaData['ETag'], sendNotFound, 0, 0)
+                else:
+                    client.send(sendNotFound)
+
                 return False
+
+            utils.sleep(1)
+
+            if ServerId not in utils.EmbyServers:
+                if CounterRetry >= 10: # 50 Seconds timeout when ServerId not found
+                    utils.EmbyServersBan.add(ServerId)
+                    if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): CONDITION: ---<[ EmbyServerOnlineCondition ] {ServerId} Server not found", 1)
+
+                    if MetaData:
+                        set_DelayedContent(MetaData['ETag'], sendNotFound, 0, 0)
+                    else:
+                        client.send(sendNotFound)
+
+                    return False
+
+        if CounterRetry:
+            if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): CONDITION: ---<[ EmbyServerOnlineCondition ] {ServerId}", 1)
+
+            if MetaData:
+                set_DelayedContent(MetaData['ETag'], f"HTTP/1.1 307 Temporary Redirect\r\nServer: Emby-Next-Gen\r\nLocation: http://127.0.0.1:57342{MetaData['Payload']}\r\nConnection: close\r\nContent-Length: 0\r\nAccept-Ranges: none\r\n\r\n".encode(), 0, 0)
+                return False
+
+            return True
 
         return True
 

@@ -15,6 +15,7 @@ sys.modules["xbmc"] = xbmc
 
 utils = types.ModuleType("helper.utils")
 utils.start_thread = mock.Mock()
+utils.enableSkipCredits = False
 sys.modules["helper.utils"] = utils
 
 upnext = importlib.import_module("helper.upnext")
@@ -91,7 +92,8 @@ class EpisodeEndpointTests(unittest.TestCase):
             {"Items": [episode(10, 1, 1), episode(15, 0, 0)]},
         )
         api = object.__new__(api_module.API)
-        api.EmbyServer = server
+        api.ServerData = server.ServerData
+        api.http = server.http
         api.DynamicListsRemoveFields = ()
 
         result = api.get_Episodes("series-1", "10")
@@ -108,6 +110,16 @@ class EpisodeEndpointTests(unittest.TestCase):
 
 
 class UpNextSignalTests(unittest.TestCase):
+    handoff = "a" * 32
+
+    @staticmethod
+    def publish(_server_id, _item_id, request):
+        xbmc.executeJSONRPC(request)
+        return True
+
+    def send(self, server, item, runtime=18_000_000_000, credits=17_400_000_000):
+        return upnext.send_upnext(server, item, runtime, credits, self.handoff, self.publish)
+
     def setUp(self):
         xbmc.executeJSONRPC.reset_mock()
         xbmc.getCondVisibility.reset_mock()
@@ -145,7 +157,7 @@ class UpNextSignalTests(unittest.TestCase):
         following = episode(11, 1, 2, Name="Second")
         server = FakeServer(current, [current, following])
 
-        self.assertTrue(upnext.send_upnext(server, "10", 1_800 * 10_000_000, 0))
+        self.assertTrue(self.send(server, "10"))
 
         envelope, payload = self.decoded_signal()
         self.assertEqual(
@@ -170,24 +182,24 @@ class UpNextSignalTests(unittest.TestCase):
                 "art": {
                     "thumb": (
                         "http://127.0.0.1:57342/picture/server-1/"
-                        "p-10-0-p-episode-current"
+                        "p-10-0-p-episode-current--mime.jpg"
                     ),
                     "tvshow.clearart": "",
                     "tvshow.clearlogo": (
                         "http://127.0.0.1:57342/picture/server-1/"
-                        "p-series-1-0-l-series-logo"
+                        "p-series-1-0-l-series-logo--mime.png"
                     ),
                     "tvshow.fanart": (
                         "http://127.0.0.1:57342/picture/server-1/"
-                        "p-series-1-0-B-series-fanart"
+                        "p-series-1-0-B-series-fanart--mime.jpg"
                     ),
                     "tvshow.landscape": (
                         "http://127.0.0.1:57342/picture/server-1/"
-                        "p-series-1-0-t-series-landscape"
+                        "p-series-1-0-t-series-landscape--mime.jpg"
                     ),
                     "tvshow.poster": (
                         "http://127.0.0.1:57342/picture/server-1/"
-                        "p-series-1-0-p-series-poster"
+                        "p-series-1-0-p-series-poster--mime.jpg"
                     ),
                 },
                 "season": 1,
@@ -202,8 +214,8 @@ class UpNextSignalTests(unittest.TestCase):
         )
         self.assertEqual(
             payload["play_url"],
-            "plugin://plugin.service.emby-next-gen/"
-            "?mode=play&server=server-1&item=11",
+            "plugin://plugin.video.emby-next-gen/"
+            f"?mode=play&server=server-1&item=11&upnext={self.handoff}",
         )
         serialized = json.dumps(payload)
         self.assertNotIn("secret-token", serialized)
@@ -228,7 +240,7 @@ class UpNextSignalTests(unittest.TestCase):
                 server = FakeServer(current, [current, following])
                 xbmc.executeJSONRPC.reset_mock()
 
-                self.assertFalse(upnext.send_upnext(server, "10", 0, 0))
+                self.assertFalse(self.send(server, "10"))
                 xbmc.executeJSONRPC.assert_not_called()
                 self.assertEqual(upnext._picture("server-1", unsafe_id, "p", "tag"), "")
 
@@ -239,7 +251,7 @@ class UpNextSignalTests(unittest.TestCase):
                 server.ServerData["ServerId"] = unsafe_id
                 xbmc.executeJSONRPC.reset_mock()
 
-                self.assertFalse(upnext.send_upnext(server, "10", 0, 0))
+                self.assertFalse(self.send(server, "10"))
                 xbmc.executeJSONRPC.assert_not_called()
                 self.assertEqual(upnext._picture(unsafe_id, "11", "p", "tag"), "")
 
@@ -260,13 +272,13 @@ class UpNextSignalTests(unittest.TestCase):
                 server.ServerData["ServerId"] = server_id
                 xbmc.executeJSONRPC.reset_mock()
 
-                self.assertTrue(upnext.send_upnext(server, "10", 0, 0))
+                self.assertTrue(self.send(server, "10"))
 
                 _, payload = self.decoded_signal()
                 self.assertEqual(
                     payload["play_url"],
-                    "plugin://plugin.service.emby-next-gen/"
-                    f"?mode=play&server={server_id}&item={item_id}",
+                    "plugin://plugin.video.emby-next-gen/"
+                    f"?mode=play&server={server_id}&item={item_id}&upnext={self.handoff}",
                 )
 
     def test_selects_first_episode_of_next_season_in_server_order(self):
@@ -274,7 +286,7 @@ class UpNextSignalTests(unittest.TestCase):
         following = episode(21, 2, 1)
         server = FakeServer(current, [episode(19, 1, 9), current, following])
 
-        self.assertTrue(upnext.send_upnext(server, "20", 0, 0))
+        self.assertTrue(self.send(server, "20"))
 
         _, payload = self.decoded_signal()
         self.assertEqual(payload["next_episode"]["episodeid"], "21")
@@ -292,7 +304,7 @@ class UpNextSignalTests(unittest.TestCase):
         )
         server = FakeServer(current, [current, special, episode(11, 1, 2)])
 
-        self.assertTrue(upnext.send_upnext(server, "10", 0, 0))
+        self.assertTrue(self.send(server, "10"))
 
         _, payload = self.decoded_signal()
         self.assertEqual(payload["next_episode"]["episodeid"], "15")
@@ -304,7 +316,7 @@ class UpNextSignalTests(unittest.TestCase):
         following = episode(21, None, None, Name="Next unnumbered episode")
         server = FakeServer(current, [current, following])
 
-        self.assertTrue(upnext.send_upnext(server, "20", 0, 0))
+        self.assertTrue(self.send(server, "20"))
 
         _, payload = self.decoded_signal()
         self.assertEqual(payload["next_episode"]["episodeid"], "21")
@@ -316,7 +328,7 @@ class UpNextSignalTests(unittest.TestCase):
         following = episode(31, 1, 2, Name="Episode 2, part two")
         server = FakeServer(current, [current, following, episode(32, 1, 3)])
 
-        self.assertTrue(upnext.send_upnext(server, "30", 0, 0))
+        self.assertTrue(self.send(server, "30"))
 
         _, payload = self.decoded_signal()
         self.assertEqual(payload["next_episode"]["episodeid"], "31")
@@ -327,7 +339,7 @@ class UpNextSignalTests(unittest.TestCase):
         current = {"Id": "movie-1", "Type": "Movie", "SeriesId": "series-1"}
         server = FakeServer(current, [current, episode(2, 1, 2)])
 
-        self.assertFalse(upnext.send_upnext(server, "movie-1", 0, 0))
+        self.assertFalse(self.send(server, "movie-1"))
 
         xbmc.executeJSONRPC.assert_not_called()
         self.assertEqual(server.API.get_items_calls, [])
@@ -335,7 +347,7 @@ class UpNextSignalTests(unittest.TestCase):
     def test_does_not_signal_when_current_episode_is_missing(self):
         server = FakeServer({}, [])
 
-        self.assertFalse(upnext.send_upnext(server, "missing", 0, 0))
+        self.assertFalse(self.send(server, "missing"))
 
         xbmc.executeJSONRPC.assert_not_called()
 
@@ -343,7 +355,7 @@ class UpNextSignalTests(unittest.TestCase):
         current = episode(30, 3, 8)
         server = FakeServer(current, [episode(29, 3, 7), current])
 
-        self.assertFalse(upnext.send_upnext(server, "30", 0, 0))
+        self.assertFalse(self.send(server, "30"))
 
         xbmc.executeJSONRPC.assert_not_called()
 
@@ -352,7 +364,7 @@ class UpNextSignalTests(unittest.TestCase):
         following = {"Id": "41", "Type": "Episode", "SeriesId": "series-1"}
         server = FakeServer(current, [current, following])
 
-        self.assertTrue(upnext.send_upnext(server, "40", 0, 0))
+        self.assertTrue(self.send(server, "40"))
 
         _, payload = self.decoded_signal()
         expected = {
@@ -378,24 +390,26 @@ class UpNextSignalTests(unittest.TestCase):
         }
         self.assertEqual(payload["current_episode"], expected)
 
-    def test_includes_notification_time_from_valid_emby_ticks(self):
+    def test_receiver_opens_at_two_absolute_credits_offsets(self):
         current = episode(50, 1, 1)
         following = episode(51, 1, 2)
         server = FakeServer(current, [current, following])
 
-        self.assertTrue(
-            upnext.send_upnext(
-                server,
-                "50",
-                1_800 * 10_000_000,
-                1_740 * 10_000_000,
-            )
-        )
+        # Up Next 1.5.0 Api.notification_time prefers notification_time, then
+        # subtracts int(notification_offset) from Kodi's own total time.
+        for marker, start in ((17_400_000_000, 1740), (17_122_500_000, 1713)):
+            with self.subTest(marker=marker):
+                xbmc.executeJSONRPC.reset_mock()
+                self.assertTrue(self.send(server, "50", 18_000_000_000, marker))
+                _, payload = self.decoded_signal()
+                self.assertNotIn("notification_time", payload)
+                self.assertEqual(payload["notification_offset"], start)
+                kodi_duration = 1802.5  # different from Emby's reported duration
+                threshold = kodi_duration - int(payload["notification_offset"])
+                self.assertGreater(kodi_duration - (start - 0.1), threshold)
+                self.assertLessEqual(kodi_duration - start, threshold)
 
-        _, payload = self.decoded_signal()
-        self.assertEqual(payload["notification_time"], 60)
-
-    def test_omits_notification_time_for_invalid_ticks(self):
+    def test_does_not_send_a_fallback_signal_for_invalid_ticks(self):
         invalid_values = (
             (0, 100),
             (100, 0),
@@ -414,53 +428,50 @@ class UpNextSignalTests(unittest.TestCase):
                 server = FakeServer(current, [current, following])
                 xbmc.executeJSONRPC.reset_mock()
 
-                self.assertTrue(
-                    upnext.send_upnext(
+                self.assertFalse(
+                    self.send(
                         server,
                         "60",
                         runtime_ticks,
                         credits_ticks,
                     )
                 )
-
-                _, payload = self.decoded_signal()
-                self.assertNotIn("notification_time", payload)
+                xbmc.executeJSONRPC.assert_not_called()
+                self.assertEqual(server.API.get_item_calls, [])
 
     def test_dispatches_episode_lookup_on_thread_only_when_enabled(self):
-        playing_item = [
-            {"ItemId": "70", "RunTimeTicks": 1_800 * 10_000_000},
-            0,
-            0,
-            1_740 * 10_000_000,
-            object(),
-            1,
-            "episode",
-            "",
-        ]
+        playing_item = {
+            "EmbySessionData": {"ItemId": "70", "RunTimeTicks": 18_000_000_000},
+            "CreditsPositionTicks": 17_400_000_000,
+            "EmbyServer": object(),
+            "KodiType": "episode",
+        }
 
-        upnext.dispatch(playing_item)
+        upnext.dispatch(playing_item, self.handoff, self.publish)
 
         xbmc.getCondVisibility.assert_called_once_with(
-            "System.AddonIsEnabled(service.upnext)"
+            "System.AddonIsEnabled(service.upnext) + System.AddonIsEnabled(plugin.video.emby-next-gen)"
         )
         utils.start_thread.assert_called_once_with(
             upnext.send_upnext,
             (
-                playing_item[4],
+                playing_item["EmbyServer"],
                 "70",
                 1_800 * 10_000_000,
                 1_740 * 10_000_000,
+                self.handoff,
+                self.publish,
             ),
         )
 
-        for enabled, media_type in ((False, "episode"), (True, "movie")):
-            with self.subTest(enabled=enabled, media_type=media_type):
+        for enabled, media_type, skip in ((False, "episode", False), (True, "movie", False), (True, "episode", True)):
+            with self.subTest(enabled=enabled, media_type=media_type, skip=skip), mock.patch.object(utils, 'enableSkipCredits', skip):
                 xbmc.getCondVisibility.reset_mock()
                 xbmc.getCondVisibility.return_value = enabled
                 utils.start_thread.reset_mock()
-                playing_item[6] = media_type
+                playing_item["KodiType"] = media_type
 
-                upnext.dispatch(playing_item)
+                upnext.dispatch(playing_item, self.handoff, self.publish)
 
                 utils.start_thread.assert_not_called()
 

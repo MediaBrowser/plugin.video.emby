@@ -1,8 +1,7 @@
 import os
 import base64
-from urllib.parse import quote
 import xbmc
-from helper import utils, artworkcache
+from helper import utils, artworkcache, copy
 EmbyTypeMappingShort = {"Movie": "m", "Episode": "e", "MusicVideo": "M", "Audio": "a", "Video": "v", "TvChannel": "t", "Trailer": "T"}
 EmbyArtworkIdShort = {"Primary": "p", "Art": "a", "Banner": "b", "Disc": "d", "Logo": "l", "Thumb": "t", "Backdrop": "B", "Chapter": "c", "SeriesPrimary": "p", "AlbumPrimary": "p", "ParentBackdrop": "B", "ParentThumb": "t", "ParentLogo": "l", "ParentBanner": "b", "AlbumArtists": "p", "ArtistItems": "p"}
 MarkerTypeMapping = {"IntroStart": "Intro Start", "IntroEnd": "Intro End", "CreditsStart": "Credits"}
@@ -15,7 +14,7 @@ ImageTagsMappings = {
     "Video": (('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ('Primary', 'thumb')),
     "MusicArtist": (('Primary', 'thumb'), ('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ('Primary', 'thumb'), ("Thumb", 'landscape'), ("Primary", 'landscape')),
     "MusicAlbum": (('Primary', 'thumb'), ('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ("ParentThumb", 'thumb'), ("Primary", 'thumb'), ("ParentLogo" ,'clearlogo'), ("AlbumArtists", 'poster'), ("AlbumArtists", 'thumb'), ("AlbumArtists", 'fanart'), ("ArtistItems", 'poster'), ("ArtistItems", 'thumb'), ("ArtistItems", 'fanart'), ("Thumb", 'landscape'), ("Primary", 'landscape')),
-    "Audio": (('Primary', 'thumb'), ('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ('AlbumPrimary', 'poster'), ("ParentThumb", 'thumb'), ("Primary", 'thumb'), ("ParentLogo", 'clearlogo'), ("ParentBackdrop", 'fanart'), ("AlbumArtists", 'poster'), ("AlbumArtists", 'thumb'), ("AlbumArtists", 'fanart'), ("ArtistItems", 'poster'), ("ArtistItems", 'thumb'), ("ArtistItems", 'fanart'), ("Thumb", 'landscape'), ("Primary", 'landscape')),
+    "Audio": (('Primary', 'thumb'), ('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ('AlbumPrimary', 'poster'), ("ParentThumb", 'thumb'), ("AlbumPrimary", 'thumb'), ("ParentLogo", 'clearlogo'), ("ParentBackdrop", 'fanart'), ("AlbumArtists", 'poster'), ("AlbumArtists", 'thumb'), ("AlbumArtists", 'fanart'), ("ArtistItems", 'poster'), ("ArtistItems", 'thumb'), ("ArtistItems", 'fanart'), ("Thumb", 'landscape'), ("Primary", 'landscape')),
     "MusicVideo": (('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ('Primary', 'thumb'), ("Thumb", 'landscape'), ("Primary", 'landscape')),
     "Photo": (('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ('Primary', 'thumb'), ("Thumb", 'landscape'), ("Primary", 'landscape')),
     "PhotoAlbum": (('Primary', 'poster'), ("Art", 'clearart'), ("Banner", 'banner'), ("Disc", 'discart'), ("Logo", 'clearlogo'), ("Thumb", 'thumb'), ("Backdrop", 'fanart'), ('Primary', 'thumb'), ("Thumb", 'landscape'), ("Primary", 'landscape')),
@@ -31,12 +30,12 @@ ImageTagsMappings = {
 CachedItemsMissing = {}
 CachedArtworkDownload = ()
 
-def load_ExistingItem(Item, EmbyServer, EmbyDB, EmbyType):
+def load_ExistingItem(Item, Library, EmbyDB, EmbyType):
     if 'Id' not in Item:
         xbmc.log(f"EMBY.core.common: Id not found: {Item}", 3) # LOGERROR
         return False
 
-    if Item['LibraryId'] not in EmbyServer.library.LibrarySyncedNames:
+    if Item['LibraryId'] not in Library.LibrarySyncedNames:
         xbmc.log(f"EMBY.core.common: Library not synced: {Item['LibraryId']}", 3) # LOGERROR
         return False
 
@@ -93,7 +92,7 @@ def load_ExistingItem(Item, EmbyServer, EmbyDB, EmbyType):
 
         return True
 
-    LibrarySyncedName = EmbyServer.library.LibrarySyncedNames[Item['LibraryId']]
+    LibrarySyncedName = Library.LibrarySyncedNames[Item['LibraryId']]
 
     if EmbyType == "Movie":
         if not ForceNew and ExistingItem:
@@ -193,13 +192,22 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
     if Item['Type'] in ('Photo', 'PhotoAlbum'):
         if 'Primary' in Item['ImageTags']:
             if 'Path' in Item:
-                Item['KodiFullPath'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-{Item['ImageTags']['Primary']}--{quote(utils.get_Filename(Item['Path'], ''))}"
+                _, Container = utils.get_MimeType(Item['Path'])
+                Item['KodiFilename'] = utils.get_Filename(Item['Path'], '')
+
+                if Container != "unknown":
+                    Item['KodiFullPath'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-{Item['ImageTags']['Primary']}--mime.{Container}", utils.image_text_encode(Item['KodiFilename']))
+                else:
+                    Item['KodiFullPath'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-{Item['ImageTags']['Primary']}--mime.jpg", f"{utils.image_text_encode(utils.get_Filename(Item['Path'], ''))}.jpg")
+
                 return
 
-            Item['KodiFullPath'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-{Item['ImageTags']['Primary']}"
+            Item['KodiFilename'] = "unknown.jpg"
+            Item['KodiFullPath'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-{Item['ImageTags']['Primary']}--mime.jpg", "unknown.jpg")
             return
 
-        Item['KodiFullPath'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-0"
+        Item['KodiFilename'] = "unknown.jpg"
+        Item['KodiFullPath'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-0--mime.jpg", "unknown.jpg")
         return
 
     if isDynamic:
@@ -217,7 +225,7 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
     if MediaSource and "Path" in MediaSource: # Multiversion content supported by Kodi (Movies)
         MediaSourcesLocal = (MediaSource,)
         Path = MediaSource['Path']
-    elif 'MediaSources' in Item and "Path" in Item['MediaSources'][0]:
+    elif Item.get('MediaSources', False) and "Path" in Item['MediaSources'][0]:
         Path = Item['MediaSources'][0]['Path']
     elif 'Path' in Item:
         Path = Item['Path']
@@ -229,7 +237,7 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
 
     # Addonmode replace filextensions
     if Item['KodiPath'].endswith('.strm') and 'Container' in Item:
-        Item['KodiPath'] = Item['KodiPath'].replace('.strm', "")
+        Item['KodiPath'] = Item['KodiPath'][:-5]
 
         if not Item['KodiPath'].endswith(Item['Container']):
             Item['KodiPath'] += f".{Item['Container']}"
@@ -246,69 +254,76 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
 
     KodiPathLower = Item['KodiPath'].lower()
 
-    if (KodiPathLower.startswith("http://") or KodiPathLower.startswith("https://")) and KodiPathLower.find("youtube") != -1 and KodiPathLower.find("plugin.video.youtube") == -1:
-        Item['KodiPath'] = f"plugin://plugin.video.youtube/play/?video_id={Item['KodiPath'].rsplit('=', 1)[1]}"
-        Item['KodiFilename'] = Item['KodiPath']
-        Item['KodiFullPath'] = Item['KodiPath']
+    if (KodiPathLower.startswith("http://") or KodiPathLower.startswith("https://")) and (KodiPathLower.find("youtube") != -1 or KodiPathLower.find("youtu.be") != -1) and KodiPathLower.find("plugin.video.youtube") == -1:
+        try:
+            Item['KodiPath'] = utils.get_youtube_path(Item['KodiPath'])
+            Item['KodiFilename'] = Item['KodiPath']
+            Item['KodiFullPath'] = Item['KodiPath']
+            Item['KodiPathParent'] = "plugin://plugin.video.youtube/"
+        except Exception as Error:
+            xbmc.log(f"EMBY.core.common: Invalid YouTube URL: {Item['KodiPath']} / {Error}", 2) # LOGWARNING
+            Item['KodiFilename'] = Item['KodiPath']
+            Item['KodiFullPath'] = Item['KodiPath']
+            Item['KodiPathParent'] = "plugin://plugin.video.youtube/"
+
         return
 
     Container = Item.get('Container', "")
 
+    # Special content type
     if Container == 'dvd':
+        Item['KodiPathParent'] = Item['KodiPath']
         Item['KodiPath'] += "/VIDEO_TS/"
         Item['KodiFilename'] = "VIDEO_TS.IFO"
         Item['KodiFullPath'] = f"{Item['KodiPath']}{Item['KodiFilename']}"
         return
 
     if Container == 'bluray':
+        Item['KodiPathParent'] = Item['KodiPath']
         Item['KodiPath'] += "/BDMV/"
         Item['KodiFilename'] = "index.bdmv"
         Item['KodiFullPath'] = f"{Item['KodiPath']}{Item['KodiFilename']}"
         return
 
     if KodiPathLower.startswith("plugin://"):
+        Item['KodiPathParent'] = Item['KodiPath']
         Item['KodiFilename'] = Item['KodiPath']
         Item['KodiFullPath'] = Item['KodiPath']
         return
 
-    if Item['KodiPath']:
-        Item['KodiFilename'] = utils.get_Filename(Item['KodiPath'], NativeMode)
-    else: # channels
-        Item['KodiFilename'] = "unknown"
-        NativeMode = False
-
+    # Detect forced Nativemode
     if Container == 'iso' or KodiPathLower.endswith(".iso"):
         NativeMode = True
     elif KodiPathLower.startswith("dav://") or KodiPathLower.startswith("davs://"):
         NativeMode = True
     elif KodiPathLower.startswith("http://") or KodiPathLower.startswith("https://"):
         NativeMode = False
-        Dynamic += "http/"
         isHttpByEmby = True
 
+    # Build filename
+    if isHttpByEmby:
         if 'Container' in Item:
             Item['KodiFilename'] = f"unknown.{Item['Container']}"
         else:
-            Item['KodiFilename'] = "unknown"
+            Item['KodiFilename'] = "unknown.jpg"
+    elif Item['KodiPath']:
+        Item['KodiFilename'] = utils.get_Filename(Item['KodiPath'], NativeMode)
+    else: # channels
+        Item['KodiFilename'] = "unknown.ts"
+        NativeMode = False
 
+    # Build path
     if NativeMode:
         PathSeperator = utils.get_Path_Seperator(Item['KodiPath'])
         Temp = Item['KodiPath'].rsplit(PathSeperator, 1)[1]
 
         if Item['Type'] == "Series":
-            Item['KodiPathParent'] = f"{Item['KodiPath'].replace(Temp, '')}"
+            Item['KodiPathParent'] = Item['KodiPath'][:len(Item['KodiPath']) - len(Temp)]
             Item['KodiPath'] += PathSeperator
         else:
-            Item['KodiPath'] = f"{Item['KodiPath'].replace(Temp, '')}"
+            Item['KodiPath'] = Item['KodiPath'][:len(Item['KodiPath']) - len(Temp)]
     else:
-        if Item['Type'] == "Audio": # Do NOT use different pathes for Audio content, a Kodi audio scan would take very long -> Kodi audio scan does not respect the directory paramerter -> jsonrpc AudioLibrary.Scan
-            if MediaSourcesLocal and "Id" in MediaSourcesLocal[0]:
-                Item['KodiFilename'] = f"a-{Item['Id']}-{MediaSourcesLocal[0]['Id']}-{base64.b16encode(Item['KodiPath'].encode('utf-8')).decode('utf-8')}-{quote(Item['KodiFilename'].replace('-', '_'))}"
-            else:
-                Item['KodiFilename'] = f"a-{Item['Id']}--{base64.b16encode(Item['KodiPath'].encode('utf-8')).decode('utf-8')}-{quote(Item['KodiFilename'].replace('-', '_'))}"
-
-            Item['KodiPath'] = f"http://127.0.0.1:57342/{Dynamic}audio/{ServerId}/{Item['LibraryId']}/0/"
-        elif Item['Type'] in EmbyTypeMappingShort:
+        if Item['Type'] in EmbyTypeMappingShort:
             ContextMenuTags = ""
             MediaID = EmbyTypeMappingShort[Item['Type']]
 
@@ -325,14 +340,14 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
             MetadataSub = []
 
             for MediaSourceItem in MediaSourcesLocal:
-                IsRemote = MediaSourceItem.get('IsRemote', "false")
+                IsRemote = MediaSourceItem.get('IsRemote', False)
 
-                if IsRemote == "true":
+                if IsRemote:
                     IsRemote = "1"
                 else:
                     IsRemote = "0"
 
-                MediasourceString = f"{MediaSourceItem.get('Name', 'unknown').replace(':', '<;>')}:{MediaSourceItem['Size'] or 0}:{MediaSourceItem['Id']}:{MediaSourceItem['Path'].replace(':', '<;>')}:{MediaSourceItem['IntroStartPositionTicks']}:{MediaSourceItem['IntroEndPositionTicks']}:{MediaSourceItem['CreditsPositionTicks']}:{IsRemote}"
+                MediasourceString = f"{MediaSourceItem.get('Name', 'unknown').replace(':', '<;>')}:{MediaSourceItem['Size'] or 0}:{MediaSourceItem['Id']}:{MediaSourceItem['Path'].replace(':', '<;>')}:{MediaSourceItem.get('IntroStartPositionTicks', 0)}:{MediaSourceItem.get('IntroEndPositionTicks', 0)}:{MediaSourceItem.get('CreditsPositionTicks', 0)}:{IsRemote}"
                 SubData = [[], [], []]
 
                 for KodiVideoStream in MediaSourceItem['KodiStreams']['Video']:
@@ -342,7 +357,12 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
                     SubData[1].append(f"{KodiAudioStream['DisplayTitle'].replace(':', '<;>')}:{KodiAudioStream['codec'].replace(':', '<;>')}:{KodiAudioStream['BitRate'] or 0}:{KodiAudioStream['Index']}")
 
                 for KodiSubtitleStream in MediaSourceItem['KodiStreams']['Subtitle']:
-                    SubData[2].append(f"{KodiSubtitleStream['language'].replace(':', '<;>')}:{KodiSubtitleStream['DisplayTitle'].replace(':', '<;>')}:{KodiSubtitleStream['external']}:{KodiSubtitleStream['Index']}:{KodiSubtitleStream['codec'].replace(':', '<;>')}")
+                    if KodiSubtitleStream['forced']:
+                        isForced = 1
+                    else:
+                        isForced = 0
+
+                    SubData[2].append(f"{KodiSubtitleStream['language'].replace(':', '<;>')}:{KodiSubtitleStream['DisplayTitle'].replace(':', '<;>')}:{KodiSubtitleStream['external']}:{KodiSubtitleStream['Index']}:{KodiSubtitleStream['codec'].replace(':', '<;>')}:{isForced}")
 
                 SubData[0] = "><".join(SubData[0])
                 SubData[1] = "><".join(SubData[1])
@@ -368,10 +388,12 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
             Item['KodiPath'] = f"{utils.AddonModePath}{Dynamic}livetv/{ServerId}/{Item['LibraryId']}/0/{Item['Id']}/{MetaFolder}/"
         elif Item['Type'] == "Trailer":
             Item['KodiPath'] = f"{utils.AddonModePath}{Dynamic}trailer/{ServerId}/{Item['LibraryId']}/0/{Item['Id']}/{MetaFolder}/"
+        elif Item['Type'] == "Audio":
+            Item['KodiPath'] = f"http://127.0.0.1:57342/{Dynamic}audio/{ServerId}/{Item['LibraryId']}/0/{Item['Id']}/{MetaFolder}/"
 
     Item['KodiFullPath'] = f"{Item['KodiPath']}{Item['KodiFilename']}"
 
-    if (Item['KodiPath'].startswith("http://127.0.0.1:57342/") or Item['KodiPath'].startswith("dav://127.0.0.1:57342/")) and Item['Type'] != "Audio":
+    if (Item['KodiPath'].startswith("http://127.0.0.1:57342/") or Item['KodiPath'].startswith("dav://127.0.0.1:57342/")):
         Item['KodiFullPath'] += "|redirect-limit=1000&failonerror=false"
         Item['KodiPath'] += "|redirect-limit=1000&failonerror=false"
 
@@ -379,19 +401,18 @@ def set_path_filename(Item, ServerId, MediaSource, isDynamic=False):
             Item['KodiPathParent'] += "|redirect-limit=1000&failonerror=false"
 
     if isHttpByEmby and utils.followhttp:
-        Item['KodiPath'] = Item['KodiPath'].replace("/emby_addon_mode/", "http://127.0.0.1:57342/").replace("dav://127.0.0.1:57342/", "http://127.0.0.1:57342/")
-        Item['KodiFullPath'] += f"|redirect-limit=1000&failonerror=false&connection-timeout={utils.followhttptimeout}"
-        Item['KodiPath'] += f"|redirect-limit=1000&failonerror=false&connection-timeout={utils.followhttptimeout}"
+        Item['KodiPath'] = f'{Item["KodiPath"].replace("/emby_addon_mode/", "http://127.0.0.1:57342/").replace("dav://127.0.0.1:57342/", "http://127.0.0.1:57342/").replace("|redirect-limit=1000&failonerror=false", "")}|redirect-limit=1000&failonerror=false&connection-timeout={utils.followhttptimeout}'
+        Item['KodiFullPath'] = f'{Item["KodiFullPath"].replace("/emby_addon_mode/", "http://127.0.0.1:57342/").replace("dav://127.0.0.1:57342/", "http://127.0.0.1:57342/").replace("|redirect-limit=1000&failonerror=false", "")}|redirect-limit=1000&failonerror=false&connection-timeout={utils.followhttptimeout}'
 
         if 'KodiPathParent' in Item:
-            Item['KodiPathParent'] += f"|redirect-limit=1000&failonerror=false&connection-timeout={utils.followhttptimeout}"
+            Item['KodiPathParent'] = f'{Item["KodiPathParent"].replace("/emby_addon_mode/", "http://127.0.0.1:57342/").replace("dav://127.0.0.1:57342/", "http://127.0.0.1:57342/").replace("|redirect-limit=1000&failonerror=false", "")}|redirect-limit=1000&failonerror=false&connection-timeout={utils.followhttptimeout}'
 
 # Detect Multipart videos
-def set_multipart(Item, EmbyServer):
-    if 'PartCount' in Item and EmbyServer.API:
+def set_multipart(Item, Library):
+    if 'PartCount' in Item and Library.API:
         if Item['PartCount'] >= 2:
             xbmc.log(f"EMBY.core.common: Multipart version found: {Item['Id']} / {Item['Name']}", 1) # LOGINFO
-            AdditionalParts = EmbyServer.API.get_additional_parts(Item['Id'])
+            AdditionalParts = Library.API.get_additional_parts(Item['Id'])
 
             if Item['KodiRunTimeTicks']:
                 Value = float(Item['KodiRunTimeTicks'])
@@ -405,9 +426,9 @@ def set_multipart(Item, EmbyServer):
 
             for AdditionalItem in AdditionalParts['Items']:
                 set_streams(AdditionalItem)
-                set_chapters(AdditionalItem, EmbyServer.ServerData['ServerId'])
+                set_chapters(AdditionalItem, Library.ServerData['ServerId'])
                 AdditionalItem.update({'KodiItemId': Item['KodiItemId'], 'KodiFileId': Item['KodiFileId'], 'KodiPath': Item['KodiPath'], 'LibraryId': Item['LibraryId']})
-                set_path_filename(AdditionalItem, EmbyServer.ServerData['ServerId'], {}, False)
+                set_path_filename(AdditionalItem, Library.ServerData['ServerId'], {}, False)
                 set_streams(AdditionalItem)
                 StackedFilenames += (AdditionalItem['KodiFullPath'].replace(',', ' '),)
 
@@ -455,6 +476,9 @@ def set_streams(Item):
 
     # Streams
     for MediaSource in Item['MediaSources']:
+        KodiStreamVideoIndex = 0
+        KodiStreamAudioIndex = 0
+        KodiStreamSubtitleIndex = 0
         MediaSource['Path'] = MediaSource.get('Path', "")
         MediaSource['Size'] = MediaSource.get('Size', "")
         RunTimeTicks = MediaSource.get('RunTimeTicks', Item.get('RunTimeTicks', None))
@@ -470,6 +494,7 @@ def set_streams(Item):
 
         for Stream in MediaSource['MediaStreams']:
             Codec = Stream.get('Codec')
+            StreamIndex = Stream.get('Index', "0")
 
             if not Codec:
                 Codec = Stream.get('CodecTag', "")
@@ -486,9 +511,10 @@ def set_streams(Item):
                     Codec = "dtshd_hra"
 
             if Stream['Type'] == "Audio" or Stream['Type'] == "Default":
-                MediaSource['KodiStreams']['Audio'].append({'SampleRate': Stream.get('SampleRate', None), 'BitRate': Stream.get('BitRate', None), 'codec': Codec, 'channels': Stream.get('Channels', None), 'language': Stream.get('Language', ""), 'Index': Stream.get('Index', "0"), 'DisplayTitle': Stream.get('DisplayTitle', "unknown").replace(chr(1), "").replace(chr(0), "")})
+                MediaSource['KodiStreams']['Audio'].append({'SampleRate': Stream.get('SampleRate', None), 'BitRate': Stream.get('BitRate', None), 'codec': Codec, 'channels': Stream.get('Channels', None), 'language': Stream.get('Language', ""), 'Index': StreamIndex, 'DisplayTitle': Stream.get('DisplayTitle', "unknown.jpg").replace(chr(1), "").replace(chr(0), ""), 'default': Stream.get('IsDefault', False), 'hearingimpaired': Stream.get('IsHearingImpaired', False)})
+                KodiStreamAudioIndex += 1
             elif Stream['Type'] == "Video":
-                StreamData = {'language': Stream.get('Language', ""),'hdrtype': None, 'hdrdetail': "", 'codec': Codec, 'height': Stream.get('Height', None), 'width': Stream.get('Width', None), 'BitRate': Stream.get('BitRate', None), 'Index': Stream.get('Index', "0"), 'aspect': None, 'stereomode': ""}
+                StreamData = {'language': Stream.get('Language', ""),'hdrtype': None, 'hdrdetail': "", 'codec': Codec, 'height': Stream.get('Height', None), 'width': Stream.get('Width', None), 'BitRate': Stream.get('BitRate', None), 'Index': StreamIndex, 'aspect': None, 'stereomode': "", 'default': Stream.get('IsDefault', False), 'hearingimpaired': Stream.get('IsHearingImpaired', False)}
                 VideoRange = Stream.get('VideoRange', "").lower()
 
                 if VideoRange == "hdr 10":
@@ -536,6 +562,7 @@ def set_streams(Item):
                         xbmc.log(f"EMBY.core.common: AspectRatio calculated based on width/height ratio: {Stream['Height']} / {Stream['Height']} / {StreamData['aspect']}", 1) # LOGINFO
 
                 MediaSource['KodiStreams']['Video'].append(StreamData)
+                KodiStreamVideoIndex += 1
             elif Stream['Type'] == "Subtitle":
                 IsExternal = Stream.get('IsExternal', False)
 
@@ -544,7 +571,8 @@ def set_streams(Item):
                 else:
                     IsExternal = "0"
 
-                MediaSource['KodiStreams']['Subtitle'].append({'Index': Stream.get('Index', "0"), 'language': Stream.get('Language', "undefined"), 'DisplayTitle': Stream.get('DisplayTitle', "undefined").replace(chr(1), "").replace(chr(0), ""), 'codec': Codec, 'external': IsExternal})
+                MediaSource['KodiStreams']['Subtitle'].append({'Index': StreamIndex, 'language': Stream.get('Language', "undefined"), 'DisplayTitle': Stream.get('DisplayTitle', "undefined").replace(chr(1), "").replace(chr(0), ""), 'codec': Codec, 'external': IsExternal, 'forced': Stream.get('IsForced', False), 'default': Stream.get('IsDefault', False)})
+                KodiStreamSubtitleIndex += 1
 
 def set_RunTimeTicks(Item):
     if 'RunTimeTicks' in Item:
@@ -598,13 +626,22 @@ def set_mpaa(Item):
     else:
         Item['OfficialRating'] = None
 
+
+def set_remote_trailer_url(url: str) -> str:
+    url_lower = url.lower()
+    is_youtube = "youtube" in url_lower or "youtu.be" in url_lower
+    has_plugin = "plugin.video.youtube" in url_lower
+
+    if is_youtube and not has_plugin:
+        return utils.get_youtube_path(url)
+
+    return url
+
 def set_RemoteTrailerURL(URL):
-    if URL.lower().find("youtube") != -1:
-        try:
-            return f"plugin://plugin.video.youtube/play/?video_id={URL.rsplit('=', 1)[1]}"
-        except Exception as Error:
-            xbmc.log(f"EMBY.core.common: Trailer not valid: {URL} / {Error}", 3) # LOGERROR
-            return False
+    URLLower = URL.lower()
+
+    if ("youtube" in URLLower or "youtu.be" in URLLower) and "plugin.video.youtube" not in URLLower:
+        return utils.get_youtube_path(URL)
 
     return URL
 
@@ -613,9 +650,9 @@ def set_RemoteTrailer(Item, TrailerObject, IncrementalSync):
 
     if 'RemoteTrailers' in Item and Item['RemoteTrailers']:
         for RemoteTrailer in Item['RemoteTrailers']:
-            if 'Url' in Item['RemoteTrailers'][0]:
+            if 'Url' in RemoteTrailer:
                 if not Item['Trailer']:
-                    Item['Trailer'] = set_RemoteTrailerURL(Item['RemoteTrailers'][0]['Url'])
+                    Item['Trailer'] = set_RemoteTrailerURL(RemoteTrailer['Url'])
 
                 RemoteTrailer.update({'Id': f"{utils.MappingIds['Trailer']}{Item['Id']}", 'PresentationUniqueKey': None, 'LibraryId': Item['LibraryId'], 'ParentId': Item['Id'], 'ParentType': "Movie", 'Path': RemoteTrailer['Url'], 'KodiParentId': Item['KodiItemId'], 'Type': "Trailer"})
                 TrailerObject.change(RemoteTrailer, IncrementalSync)
@@ -660,7 +697,7 @@ def set_playstate(Item):
     if 'PlaybackPositionTicks' in UserData and UserData['PlaybackPositionTicks']:
         Item['KodiPlaybackPositionTicks'] = (float(UserData['PlaybackPositionTicks']) - float(utils.resumeJumpBack)) / 10000000.0
 
-        if UserData['PlaybackPositionTicks'] <= 0:
+        if Item['KodiPlaybackPositionTicks'] <= 0:
             Item['KodiPlaybackPositionTicks'] = None
     else:
         Item['KodiPlaybackPositionTicks'] = None
@@ -742,7 +779,7 @@ def set_common(Item, ServerId, DynamicNode, IncrementalSync):
                         Item['Cast'].append(People['Name'])
 
                     if 'PrimaryImageTag' in People:
-                        People['imageurl'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{People['Id']}-0-p-{People['PrimaryImageTag']}"
+                        People['imageurl'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{People['Id']}-0-p-{People['PrimaryImageTag']}--mime.jpg", "unknown.jpg")
                     else:
                         People['imageurl'] = ""
                 else:
@@ -756,7 +793,7 @@ def set_common(Item, ServerId, DynamicNode, IncrementalSync):
         if "ArtistItems" in Item:
             for ArtistItem in Item['ArtistItems']:
                 if 'PrimaryImageTag' in ArtistItem:
-                    ArtistItem['imageurl'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{ArtistItem['Id']}-0-p-{ArtistItem['PrimaryImageTag']}"
+                    ArtistItem['imageurl'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{ArtistItem['Id']}-0-p-{ArtistItem['PrimaryImageTag']}--mime.jpg", "unknown.jpg")
                 else:
                     ArtistItem['imageurl'] = ""
     elif IncrementalSync and utils.ArtworkCacheIncremental:
@@ -794,25 +831,30 @@ def set_chapters(Item, ServerId):
 
     for MediaSourceIndex, MediaSource in enumerate(Item['MediaSources']):
         MediaSource['KodiChapters'] = {}
+        MediaSource['ChaptersNative'] = []
         MediaSource['IntroStartPositionTicks'] = 0
         MediaSource['IntroEndPositionTicks'] = 0
         MediaSource['CreditsPositionTicks'] = 0
 
         if MediaSourcesChapters:
             if 'Chapters' in MediaSource: # Chapters by mediasource
+                ChaptersGenerated = is_generated_chapter_set(MediaSource['Chapters'])
+
                 for Index, Chapter in enumerate(MediaSource['Chapters']):
-                    load_chapter(MediaSource, Chapter, Index, ServerId, Item['Id'])
+                    load_chapter(MediaSource, Chapter, Index, ServerId, Item['Id'], ChaptersGenerated)
         else:
             if 'Chapters' in Item and MediaSourceIndex == 0: # load chapters by item
+                ChaptersGenerated = is_generated_chapter_set(Item['Chapters'])
+
                 for Index, Chapter in enumerate(Item['Chapters']):
-                    load_chapter(MediaSource, Chapter, Index, ServerId, Item['Id'])
+                    load_chapter(MediaSource, Chapter, Index, ServerId, Item['Id'], ChaptersGenerated)
             else: # copy global KodiChapters to all MediaSources
                 MediaSource['KodiChapters'] = Item['MediaSources'][0]['KodiChapters']
                 MediaSource['IntroStartPositionTicks'] = Item['MediaSources'][0]['IntroStartPositionTicks']
                 MediaSource['IntroEndPositionTicks'] = Item['MediaSources'][0]['IntroEndPositionTicks']
                 MediaSource['CreditsPositionTicks'] = Item['MediaSources'][0]['CreditsPositionTicks']
 
-def load_chapter(MediaSource, Chapter, Index, ServerId, ItemId):
+def load_chapter(MediaSource, Chapter, Index, ServerId, ItemId, ChaptersGenerated):
     MarkerLabel = ""
     Chapter["StartPositionTicks"] = round(float(Chapter.get("StartPositionTicks", 0) / 10000000))
     Id = MediaSource.get('ItemId', ItemId)
@@ -825,12 +867,12 @@ def load_chapter(MediaSource, Chapter, Index, ServerId, ItemId):
         elif Chapter['MarkerType'] == "CreditsStart":
             MediaSource['CreditsPositionTicks'] = Chapter["StartPositionTicks"]
 
-        MarkerLabel = quote(MarkerTypeMapping[Chapter['MarkerType']])
+        MarkerLabel = utils.image_text_encode(MarkerTypeMapping[Chapter['MarkerType']])
 
         if "ImageTag" in Chapter:
-            ChapterImage = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-{Chapter['ImageTag']}-{MarkerLabel}"
+            ChapterImage = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-{Chapter['ImageTag']}-{MarkerLabel}-mime.jpg", "unknown.jpg")
         else: # inject blank image, otherwise not possible to use text overlay (webservice.py)
-            ChapterImage = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-noimage-{MarkerLabel}"
+            ChapterImage = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-noimage-{MarkerLabel}-mime.jpg", "noimage.jpg")
     else:
         if "Name" in Chapter:
             Chapter['Name'] = Chapter['Name'].replace("-", " ")
@@ -843,16 +885,26 @@ def load_chapter(MediaSource, Chapter, Index, ServerId, ItemId):
                 elif Chapter['Name'] == "End Credits" and not MediaSource['CreditsPositionTicks']:
                     MediaSource['CreditsPositionTicks'] = Chapter["StartPositionTicks"]
 
-                MarkerLabel = quote(Chapter['Name'])
-            elif " 0" in Chapter['Name'] or Chapter["StartPositionTicks"] % 300 != 0: # embedded chapter
+                MarkerLabel = utils.image_text_encode(Chapter['Name'])
+            elif not ChaptersGenerated:
+                if "ImageTag" in Chapter:
+                    MediaSource['ChaptersNative'] += [{"ServerId": ServerId, "Id": Id, "Index": Index, "ImageTag": Chapter['ImageTag'], "Name": Chapter['Name']}]
+
                 return
         else:
             Chapter["Name"] = "unknown"
 
-        if "ImageTag" in Chapter:
-            ChapterImage = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-{Chapter['ImageTag']}-{quote(Chapter['Name'])}"
+        # Filter generic chapter names
+        if Chapter['Name'].lower().startswith("chapter"):
+            KodiChapterName = ""
         else:
-            ChapterImage = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-noimage-{quote(Chapter['Name'])}"
+            KodiChapterName = Chapter['Name']
+
+        # Set image path
+        if "ImageTag" in Chapter:
+            ChapterImage = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-{Chapter['ImageTag']}-{utils.image_text_encode(KodiChapterName)}-mime.jpg", "unknown.jpg")
+        else:
+            ChapterImage = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Id}-{Index}-c-noimage-{utils.image_text_encode(KodiChapterName)}-mime.jpg", "noimage.jpg")
 
     if Chapter["StartPositionTicks"] not in MediaSource['KodiChapters']:
         MediaSource['KodiChapters'][Chapter["StartPositionTicks"]] = ChapterImage
@@ -862,6 +914,44 @@ def load_chapter(MediaSource, Chapter, Index, ServerId, ItemId):
             Data = MediaSource['KodiChapters'][Chapter["StartPositionTicks"]].split("-")
             Data[5] = MarkerLabel
             MediaSource['KodiChapters'][Chapter["StartPositionTicks"]] = "-".join(Data)
+
+    return
+
+# Detect generated chapters
+def is_generated_chapter_set(Chapters):
+    Index = 0
+    NamePrefix = None
+    MarkerTypes = ("IntroStart", "IntroEnd", "CreditsStart")
+    MarkerNames = ("Title Sequence", "End Credits", "Intro Start", "Intro End")
+
+    for Chapter in Chapters:
+        Name = Chapter.get("Name", "").replace("-", " ")
+
+        if Chapter.get("MarkerType") in MarkerTypes or Name in MarkerNames:
+            continue
+
+        if Chapter.get("MarkerType") not in (None, "Chapter"):
+            continue
+
+        if Chapter.get("StartPositionTicks", -1) != Index * 3000000000:
+            return False
+
+        if " " not in Name:
+            return False
+
+        Prefix, Number = Name.rsplit(" ", 1)
+
+        if not Number.isdigit() or Number != str(Index + 1):
+            return False
+
+        if NamePrefix is None:
+            NamePrefix = Prefix
+        elif Prefix != NamePrefix:
+            return False
+
+        Index += 1
+
+    return True
 
 # Set Kodi artwork
 def set_KodiArtwork(Item, ServerId, DynamicNode):
@@ -879,12 +969,21 @@ def set_KodiArtwork(Item, ServerId, DynamicNode):
 
     if not DynamicNode and Item['Type'] == "Audio": # no artwork for synced song content (Kodi handels that based on Albumart etc.)
         if Item["AlbumPrimaryImageTag"] and "AlbumId" in Item:
-            Item['KodiArtwork']['favourite'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['AlbumId']}-0-p-{Item['AlbumPrimaryImageTag']}"
+            Item['KodiArtwork']['favourite'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['AlbumId']}-0-p-{Item['AlbumPrimaryImageTag']}--mime.jpg", "unknown.jpg")
 
+        return
+
+    if Item['Type'] == "Photo":
+        Item['KodiArtwork'].update({'poster': Item['KodiFullPath'], "fanart": {"fanart": Item['KodiFullPath']}, 'thumb': Item['KodiFullPath'], 'favourite': Item['KodiFullPath']})
         return
 
     if Item['Type'] in ImageTagsMappings:
         for ImageTagsMapping in ImageTagsMappings[Item['Type']]:
+            if ImageTagsMapping[0] in ("Logo", "ParentLogo", "Art", "Disc"): # Logos must keep transperancy
+                Format = "png"
+            else:
+                Format = "jpg"
+
             EmbyArtworkId = None
             EmbyArtworkTag = ""
 
@@ -934,40 +1033,40 @@ def set_KodiArtwork(Item, ServerId, DynamicNode):
                     if Item[BackDropsKey] and Item[BackDropsKey] != "None":
                         if ImageTagsMapping[1] == "fanart":
                             if "fanart" not in Item['KodiArtwork']["fanart"]:
-                                Item['KodiArtwork']["fanart"]["fanart"] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{EmbyBackDropsId}-0-B-{Item[BackDropsKey][0]}"
+                                Item['KodiArtwork']["fanart"]["fanart"] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{EmbyBackDropsId}-0-B-{Item[BackDropsKey][0]}--mime.jpg", "unknown.jpg")
 
                             for index, EmbyArtworkTag in enumerate(Item[BackDropsKey][1:], 1):
                                 if f"fanart{index}" not in Item['KodiArtwork']["fanart"]:
-                                    Item['KodiArtwork']["fanart"][f"fanart{index}"] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{EmbyBackDropsId}-{index}-B-{EmbyArtworkTag}"
+                                    Item['KodiArtwork']["fanart"][f"fanart{index}"] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{EmbyBackDropsId}-{index}-B-{EmbyArtworkTag}--mime.jpg", "unknown.jpg")
                         else:
                             if not Item['KodiArtwork'][ImageTagsMapping[1]]:
-                                Item['KodiArtwork'][ImageTagsMapping[1]] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{EmbyBackDropsId}-0-{EmbyArtworkIdShort[ImageTagsMapping[0]]}-{Item[BackDropsKey][0]}"
+                                Item['KodiArtwork'][ImageTagsMapping[1]] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{EmbyBackDropsId}-0-{EmbyArtworkIdShort[ImageTagsMapping[0]]}-{Item[BackDropsKey][0]}--mime.{Format}", f"unknown.{Format}")
 
             if EmbyArtworkId:
                 if ImageTagsMapping[1] == "fanart":
                     if "fanart" not in Item['KodiArtwork']["fanart"]:
-                        Item['KodiArtwork']["fanart"]["fanart"] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{EmbyArtworkId}-0-{EmbyArtworkIdShort[ImageTagsMapping[0]]}-{EmbyArtworkTag}"
+                        Item['KodiArtwork']["fanart"]["fanart"] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{EmbyArtworkId}-0-{EmbyArtworkIdShort[ImageTagsMapping[0]]}-{EmbyArtworkTag}--mime.jpg", "unknown.jpg")
                 else:
                     if not Item['KodiArtwork'][ImageTagsMapping[1]]:
-                        Item['KodiArtwork'][ImageTagsMapping[1]] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{EmbyArtworkId}-0-{EmbyArtworkIdShort[ImageTagsMapping[0]]}-{EmbyArtworkTag}"
+                        Item['KodiArtwork'][ImageTagsMapping[1]] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{EmbyArtworkId}-0-{EmbyArtworkIdShort[ImageTagsMapping[0]]}-{EmbyArtworkTag}--mime.{Format}", f"unknown.{Format}")
 
     if utils.AssignEpisodePostersToTVShowPoster:
         if Item['Type'] == "Episode" and 'SeriesId' in Item and "SeriesPrimaryImageTag" in Item and Item["SeriesPrimaryImageTag"] and Item["SeriesPrimaryImageTag"] != "None":
-            Item['KodiArtwork']['poster'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['SeriesId']}-0-p-{Item['SeriesPrimaryImageTag']}"
+            Item['KodiArtwork']['poster'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['SeriesId']}-0-p-{Item['SeriesPrimaryImageTag']}--mime.jpg", "unknown.jpg")
 
     if DynamicNode:
         if Item['Type'] == "Episode":
             if 'SeriesId' in Item and "SeriesPrimaryImageTag" in Item and Item["SeriesPrimaryImageTag"] and Item["SeriesPrimaryImageTag"] != "None":
-                Item['KodiArtwork']['tvshow.poster'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['SeriesId']}-0-p-{Item['SeriesPrimaryImageTag']}"
+                Item['KodiArtwork']['tvshow.poster'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['SeriesId']}-0-p-{Item['SeriesPrimaryImageTag']}--mime.jpg", "unknown.jpg")
 
             if 'ParentThumbItemId' in Item and "ParentThumbImageTag" in Item and Item["ParentThumbImageTag"] and Item["ParentThumbImageTag"] != "None":
-                Item['KodiArtwork']['tvshow.thumb'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['ParentThumbItemId']}-0-p-{Item['ParentThumbImageTag']}"
+                Item['KodiArtwork']['tvshow.thumb'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['ParentThumbItemId']}-0-t-{Item['ParentThumbImageTag']}--mime.jpg", "unknown.jpg")
 
             if 'ParentLogoItemId' in Item and "ParentLogoImageTag" in Item and Item["ParentLogoImageTag"] and Item["ParentLogoImageTag"] != "None":
-                Item['KodiArtwork']['tvshow.clearlogo'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['ParentLogoItemId']}-0-p-{Item['ParentLogoImageTag']}"
+                Item['KodiArtwork']['tvshow.clearlogo'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['ParentLogoItemId']}-0-l-{Item['ParentLogoImageTag']}--mime.png", "unknown.png")
 
             if 'ParentBackdropItemId' in Item and "ParentBackdropImageTags" in Item and Item["ParentBackdropImageTags"]:
-                Item['KodiArtwork']['tvshow.fanart'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['ParentBackdropItemId']}-0-p-{Item['ParentBackdropImageTags'][0]}"
+                Item['KodiArtwork']['tvshow.fanart'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['ParentBackdropItemId']}-0-B-{Item['ParentBackdropImageTags'][0]}--mime.jpg", "unknown.jpg")
 
     if Item['KodiArtwork']['poster']:
         Item['KodiArtwork']['favourite'] = Item['KodiArtwork']['poster']
@@ -978,7 +1077,7 @@ def set_KodiArtwork(Item, ServerId, DynamicNode):
     if Item['Type'] in ("Genre", "Studio", "Tag", "MusicGenre"):
         for KodiArtworkKey, KodiArtwork in list(Item['KodiArtwork'].items()):
             if KodiArtwork and KodiArtworkKey != "fanart":
-                Item['KodiArtwork'][KodiArtworkKey] = f"{KodiArtwork}-{quote(Item['Name'])}"
+                Item['KodiArtwork'][KodiArtworkKey] = utils.set_Artwork_Overlay(Item['Name'], KodiArtwork)
 
 def cache_artwork(KodiArtworks):
     Artworks = ()
@@ -993,13 +1092,17 @@ def cache_artwork(KodiArtworks):
     if Artworks:
         artworkcache.CacheAllEntries(Artworks, "")
 
-def set_MusicVideoTracks(Item):
+def set_TracksByMediasourceName(Item):
     # Try to detect track number
     if 'IndexNumber' in Item and Item['IndexNumber']:
         return
 
     Item['IndexNumber'] = None
-    Temp = Item['MediaSources'][0]['Name'][:4]  # e.g. 01 - Artist - Title
+
+    if not Item['MediaSources']:
+        return
+
+    Temp = Item['MediaSources'][0]['Name']  # e.g. 01 - Artist - Title
     Temp = Temp.split("-")
 
     if len(Temp) > 1:
@@ -1008,7 +1111,7 @@ def set_MusicVideoTracks(Item):
         if Track.isdigit():
             Item['IndexNumber'] = int(Track)  # remove leading zero e.g. 01
 
-def delete_ContentItemReferences(KodiItemId, KodiFileId, ExtraType, SQLs, KodiType, All):
+def delete_ContentItemReferences(KodiItemId, KodiFileId, ExtraType, SQLs, KodiType, All, DeleteStreams):
     KodiLibraryTagIds = SQLs["emby"].get_KodiSpecialTagIds()
     SQLs["video"].delete_links_actors(KodiItemId, KodiType)
     SQLs["video"].delete_links_director(KodiItemId, KodiType)
@@ -1023,7 +1126,9 @@ def delete_ContentItemReferences(KodiItemId, KodiFileId, ExtraType, SQLs, KodiTy
     if All: # Delete Resumepoints
         SQLs["video"].delete_bookmark(KodiFileId, 1)
 
-    SQLs["video"].delete_streams(KodiFileId)
+    if DeleteStreams:
+        SQLs["video"].delete_streams(KodiFileId)
+
     SQLs["video"].delete_stacktimes(KodiFileId)
     SQLs["video"].delete_ratings(KodiItemId, KodiType)
     SQLs["video"].common_db.delete_artwork(KodiItemId, KodiType)
@@ -1031,10 +1136,11 @@ def delete_ContentItemReferences(KodiItemId, KodiFileId, ExtraType, SQLs, KodiTy
     if KodiType == "movie":
         SQLs["video"].common_db.delete_artwork(KodiFileId, "videoversion") # delete videoversions artwork
 
-        if ExtraType == "Clip": # Special
-            SQLs["video"].delete_videoversion(KodiItemId, KodiType)
+        if ExtraType: # Extra
+            if ExtraType not in ("ThemeVideo", "Trailer"): # Special
+                SQLs["video"].delete_videoversion(KodiItemId, KodiType)
         else:
-            SQLs["video"].delete_videoversion_by_KodiId_notKodiFileId_KodiType(KodiItemId, KodiFileId, KodiType) # delete videoversions
+            SQLs["video"].delete_videoversion_by_KodiId_notKodiFileId_KodiType(KodiItemId, KodiFileId, KodiType) # delete videoversions (childs, but keep parent)
 
 def set_VideoCommon(KodiItemId, KodiFileId, Item, SQLs, KodiType):
     SQLs["video"].common_db.add_artwork(Item['KodiArtwork'], KodiItemId, KodiType)
@@ -1049,7 +1155,7 @@ def delete_ContentItem(KodiItemId, KodiFileId, Item, SQLs, KodiType, EmbyType):
     Delete = SQLs['emby'].remove_item(Item['Id'], EmbyType, Item['LibraryId'])
 
     if Delete and KodiItemId:  # KodiItemId can be None for multiversion content
-        delete_ContentItemReferences(KodiItemId, KodiFileId, Item.get('ExtraType', ""), SQLs, KodiType, True)
+        delete_ContentItemReferences(KodiItemId, KodiFileId, Item.get('ExtraType', ""), SQLs, KodiType, True, True)
 
     return Delete
 
@@ -1181,36 +1287,44 @@ def set_Actor_links(KodiItemId, SQLs, KodiType, MetaDataItems):
 def set_Actor_MusicArtist_links(KodiItemId, SQLs, KodiType, MetaDataItems, LibraryId):
     for Order, MetaDataItem in enumerate(MetaDataItems):
         ArtistData = SQLs["emby"].get_item_by_id(MetaDataItem['Id'], "MusicArtist")
-        MetaDataItemKodiId = ArtistData[1].split(";")
 
-        if MetaDataItemKodiId:
-            MetaDataItemKodiId = MetaDataItemKodiId[1].split(",")
-            MetaDataItemLibraryId = ArtistData[3].split(";")[1]
-            MetaDataItemLibraryId = MetaDataItemLibraryId.split(",")
-            Index = MetaDataItemLibraryId.index(LibraryId)
-            SQLs["video"].add_actor_link(MetaDataItemKodiId[Index], KodiItemId, KodiType, "Artist", Order)
+        if ArtistData:
+            MetaDataItemKodiId = ArtistData[1].split(";")
+
+            if MetaDataItemKodiId:
+                MetaDataItemKodiId = MetaDataItemKodiId[1].split(",")
+                MetaDataItemLibraryId = ArtistData[3].split(";")[1]
+                MetaDataItemLibraryId = MetaDataItemLibraryId.split(",")
+                Index = MetaDataItemLibraryId.index(LibraryId)
+                SQLs["video"].add_actor_link(MetaDataItemKodiId[Index], KodiItemId, KodiType, "Artist", Order)
+            else:
+                xbmc.log(f"EMBY.core.common: set_Actor_MusicArtist_links error 1: {MetaDataItem}", 3) # LOGERROR
         else:
-            xbmc.log(f"EMBY.core.common: set_Actor_MusicArtist_links error: {MetaDataItem}", 3) # LOGERROR
+            xbmc.log(f"EMBY.core.common: set_Actor_MusicArtist_links error 2: {MetaDataItem}", 3) # LOGERROR
 
 def set_MusicArtist_links(KodiItemId, SQLs, MetaDataItems, LibraryId, ArtistRole):
     for Order, MetaDataItem in enumerate(MetaDataItems):
         ArtistData = SQLs["emby"].get_item_by_id(MetaDataItem['Id'], "MusicArtist")
-        MetaDataItemKodiId = ArtistData[1].split(";")
 
-        if MetaDataItemKodiId:
-            MetaDataItemKodiId = MetaDataItemKodiId[0].split(",")
-            MetaDataItemLibraryId = ArtistData[3].split(";")[0]
-            MetaDataItemLibraryId = MetaDataItemLibraryId.split(",")
-            Index = MetaDataItemLibraryId.index(LibraryId)
+        if ArtistData:
+            MetaDataItemKodiId = ArtistData[1].split(";")
 
-            if ArtistRole:
-                SQLs["music"].add_musicartist_link(MetaDataItemKodiId[Index], KodiItemId, ArtistRole, Order, MetaDataItem['Name'])
+            if MetaDataItemKodiId:
+                MetaDataItemKodiId = MetaDataItemKodiId[0].split(",")
+                MetaDataItemLibraryId = ArtistData[3].split(";")[0]
+                MetaDataItemLibraryId = MetaDataItemLibraryId.split(",")
+                Index = MetaDataItemLibraryId.index(LibraryId)
+
+                if ArtistRole:
+                    SQLs["music"].add_musicartist_link(MetaDataItemKodiId[Index], KodiItemId, ArtistRole, Order, MetaDataItem['Name'])
+                else:
+                    SQLs["music"].add_albumartist_link(MetaDataItemKodiId[Index], KodiItemId, Order, MetaDataItem['Name'])
             else:
-                SQLs["music"].add_albumartist_link(MetaDataItemKodiId[Index], KodiItemId, Order, MetaDataItem['Name'])
+                xbmc.log(f"EMBY.core.common: set_MusicArtist_links error 1: {MetaDataItem}", 3) # LOGERROR
         else:
-            xbmc.log(f"EMBY.core.common: set_MusicArtist_links error: {MetaDataItem}", 3) # LOGERROR
+            xbmc.log(f"EMBY.core.common: set_MusicArtist_links error 2: {MetaDataItem}", 3) # LOGERROR
 
-def set_ItemsDependencies(Item, SQLs, WorkerObject, EmbyServer, EmbyType, IncrementalSync, LibraryId, PlaylistId=""):
+def set_ItemsDependencies(Item, SQLs, WorkerObject, Library, EmbyType, IncrementalSync, LibraryId, PlaylistId=""):
     AddSubItem = False
     SubItemId = f'{EmbyType}Id'
 
@@ -1223,7 +1337,7 @@ def set_ItemsDependencies(Item, SQLs, WorkerObject, EmbyServer, EmbyType, Increm
             Exists = SQLs["emby"].get_item_exists_by_id(Item[SubItemId], EmbyType)
 
         if not Exists:
-            SubItem = load_Item(Item[SubItemId], EmbyType, EmbyServer, "set_ItemsDependencies", LibraryId, SQLs)
+            SubItem = load_Item(Item[SubItemId], EmbyType, Library, "set_ItemsDependencies", LibraryId, SQLs)
 
             if SubItem:
                 SubItem['PlaylistId'] = PlaylistId
@@ -1261,7 +1375,7 @@ def set_ItemsDependencies(Item, SQLs, WorkerObject, EmbyServer, EmbyType, Increm
             else:
                 WorkerObject.change({"LibraryId": Item["LibraryId"], "Type": EmbyType, "Id": Item[SubItemId], "Name": "--NO INFO--", "SortName": "--NO INFO--", "DateCreated": utils.currenttime(), "ProviderIds": {}, 'Path': Item.get('Path', "/--NO INFO--/--NO INFO--/"), 'ParentId': None}, IncrementalSync)
 
-def set_MetaItems(Item, SQLs, WorkerObject, EmbyServer, EmbyType, MetaDataId, KodiContentCategory, IncrementalSync, LibraryId):
+def set_MetaItems(Item, SQLs, WorkerObject, Library, EmbyType, MetaDataId, KodiContentCategory, IncrementalSync, LibraryId):
     AddSubItem = False
     Names = ()
 
@@ -1284,7 +1398,7 @@ def set_MetaItems(Item, SQLs, WorkerObject, EmbyServer, EmbyType, MetaDataId, Ko
                         else:
                             ImageTags = ""
 
-                        EmbyServer.Views.add_synced_subnode(MetaItem['Id'], LibraryId, MetaItem['Name'], "MusicGenre", ImageTags, KodiContentCategory, "MusicGenre") # Add genre xml node
+                        Library.Views.add_synced_subnode(MetaItem['Id'], LibraryId, MetaItem['Name'], "MusicGenre", ImageTags, KodiContentCategory, "MusicGenre") # Add genre xml node
                 else:
                     Exists = SQLs["emby"].get_item_exists_multi_db(MetaItem['Id'], EmbyType, LibraryId, Index)
             else: # global unique content
@@ -1294,7 +1408,7 @@ def set_MetaItems(Item, SQLs, WorkerObject, EmbyServer, EmbyType, MetaDataId, Ko
                 Names += (MetaItem['Name'],)
                 continue
 
-            SubItem = load_Item(MetaItem["Id"], EmbyType, EmbyServer, "set_MetaItems", LibraryId, SQLs)
+            SubItem = load_Item(MetaItem["Id"], EmbyType, Library, "set_MetaItems", LibraryId, SQLs)
 
             if SubItem:
                 Names += (MetaItem['Name'],)
@@ -1308,7 +1422,7 @@ def set_MetaItems(Item, SQLs, WorkerObject, EmbyServer, EmbyType, MetaDataId, Ko
                         else:
                             ImageTags = ""
 
-                        EmbyServer.Views.add_synced_subnode(SubItem['Id'], LibraryId, SubItem['Name'], "MusicGenre", ImageTags, KodiContentCategory, "MusicGenre") # Add genre xml node
+                        Library.Views.add_synced_subnode(SubItem['Id'], LibraryId, SubItem['Name'], "MusicGenre", ImageTags, KodiContentCategory, "MusicGenre") # Add genre xml node
 
                 continue
 
@@ -1324,11 +1438,11 @@ def set_MetaItems(Item, SQLs, WorkerObject, EmbyServer, EmbyType, MetaDataId, Ko
         Item[MetaDataId] = [{"Name": "--NO INFO--", "Id": AddSubItemId, "Memo": f"no info {EmbyType}"}]
 
         if EmbyType == "MusicGenre":
-            EmbyServer.Views.add_synced_subnode(AddSubItemId, LibraryId, "--NO INFO--", "MusicGenre", "noimage", KodiContentCategory, "MusicGenre") # Add genre xml node
+            Library.Views.add_synced_subnode(AddSubItemId, LibraryId, "--NO INFO--", "MusicGenre", "noimage", KodiContentCategory, "MusicGenre") # Add genre xml node
 
     Item[EmbyType] = " / ".join(Names)
 
-def set_people(Item, SQLs, PersonObject, EmbyServer, IncrementalSync):
+def set_people(Item, SQLs, PersonObject, Library, IncrementalSync):
     Item['WritersItems'] = ()
     Item['DirectorsItems'] = ()
     Item['CastItems'] = ()
@@ -1339,7 +1453,7 @@ def set_people(Item, SQLs, PersonObject, EmbyServer, IncrementalSync):
         for People in Item['People']:
             if 'Name' in People:
                 if not SQLs["emby"].get_item_exists_by_id(People['Id'], "Person"):
-                    SubItem = load_Item(People['Id'], "Person", EmbyServer, "set_people", Item['LibraryId'], SQLs)
+                    SubItem = load_Item(People['Id'], "Person", Library, "set_people", Item['LibraryId'], SQLs)
 
                     if SubItem:
                         PersonObject.change(SubItem, IncrementalSync)
@@ -1407,9 +1521,9 @@ def update_multiversion(EmbyDB, EmbyType, EmbyItemId, LibraryId, PresentationUni
                     EmbyDB.add_RemoveItem(StackedId[0], LibraryIdStacked[0])
                     EmbyDB.add_UpdateItem(StackedId[0], EmbyType, LibraryIdStacked[0])
 
-def update_boxsets(IncrementalSync, ParentId, LibraryId, SQLs, EmbyServer):
+def update_boxsets(IncrementalSync, ParentId, LibraryId, SQLs, Library):
     if IncrementalSync:
-        for BoxSet in EmbyServer.API.get_Items(ParentId, ("BoxSet",), True, {'GroupItemsIntoCollections': True}, "", None, True): # Workaround: Emby server does not respect ParentId without Userdata
+        for BoxSet in Library.API.get_Items(ParentId, ("BoxSet",), True, {'GroupItemsIntoCollections': True}, "", None, True): # Workaround: Emby server does not respect ParentId without Userdata
             SQLs["emby"].add_UpdateItem(BoxSet['Id'], "BoxSet", LibraryId)
 
 # Download icon
@@ -1431,23 +1545,24 @@ def set_Favorites_Artwork(Item, ServerId):
     if 'KodiArtwork' not in Item:
         Item['KodiArtwork'] = {}
 
-    Item['KodiArtwork']['favourite'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-noimage"
+    Item['KodiArtwork']['favourite'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{Item['Id']}-0-p-noimage--mime.jpg", "noimage.jpg")
 
     if 'ImageTags' in Item and Item['ImageTags']:
         ItemId = Item['Id'].replace(utils.MappingIds['Tag'], '')
 
         if "Primary" in Item['ImageTags']:
-            Item['KodiArtwork']['favourite'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{ItemId}-0-p-{Item['ImageTags']['Primary']}"
+            Item['KodiArtwork']['favourite'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{ItemId}-0-p-{Item['ImageTags']['Primary']}--mime.jpg", "unknown.jpg")
         elif "Thumb" in Item['ImageTags']:
-            Item['KodiArtwork']['favourite'] = f"http://127.0.0.1:57342/picture/{ServerId}/p-{ItemId}-0-p-{Item['ImageTags']['Thumb']}"
+            Item['KodiArtwork']['favourite'] = utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{ItemId}-0-p-{Item['ImageTags']['Thumb']}--mime.jpg", "unknown.jpg")
 
 def set_Favorites_Artwork_Overlay(Label, Content, EmbyItemId, ServerId, ImageUrl):
-    OverlayText = quote(f"{Label}\n({Content})")
+    Text = f"{Label}\n({Content})"
+    ImageUrlOverlay = utils.set_Artwork_Overlay(Text, ImageUrl)
 
-    if ImageUrl:
-        return f"{ImageUrl}-{OverlayText}"
+    if ImageUrlOverlay:
+        return ImageUrlOverlay
 
-    return f"http://127.0.0.1:57342/picture/{ServerId}/p-{EmbyItemId}-0-p-noimage-{OverlayText}"
+    return utils.image_url_encode(f"dav://127.0.0.1:57342/picture/{ServerId}/p-{EmbyItemId}-0-p-noimage-{utils.image_text_encode(Text)}-mime.jpg", "unknown.jpg")
 
 def validate_FavoriteImage(Item):
     if 'KodiArtwork' not in Item:
@@ -1495,7 +1610,7 @@ def swap_mediasources(Item):
 
                         break
 
-def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtistIds, EmbyMusicGenreIds):
+def add_multiversion(Item, EmbyType, Library, SQLs, EmbyMusicArtistIds, EmbyMusicGenreIds):
     if Item['MediaSources'][0]['KodiStreams']['Video']:
         MovieDefault = (False, Item['MediaSources'][0]['KodiStreams']['Video'][0]['width'], Item['KodiFileId'], Item['KodiPathId'], Item['KodiPath'])
     else:
@@ -1509,7 +1624,7 @@ def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtist
 
         # Get additional data, actually ParentId and probably PresentationUniqueKey could differ to item's core info
         if 'ItemId' not in MediaSource:
-            ItemReferenced = load_Item(MediaSource['Id'], EmbyType, EmbyServer, "add_multiversion", None, SQLs)
+            ItemReferenced = load_Item(MediaSource['Id'], EmbyType, Library, "add_multiversion", None, SQLs)
 
             if not ItemReferenced:  # Server restarted
                 if utils.DebugLog: xbmc.log(f"EMBY.core.common (DEBUG): Multiversion video detected, referenced item not found: {MediaSource['Id']}", 1) # LOGDEBUG
@@ -1530,7 +1645,7 @@ def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtist
                 KodiItemIds = [None]
                 KodiFileIds = [None]
 
-            ItemReferenced = Item.copy()
+            ItemReferenced = copy.Object(Item)
 
             if len(KodiItemIds) > 1: # Multilib item, get LibraryId (e.g. Musicvideos)
                 LibraryIds = ItemDatas[7].split(",")
@@ -1541,7 +1656,7 @@ def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtist
             ItemReferenced.update({'Id': EmbyId, 'MediaSources': [MediaSource], "KodiFileId": KodiFileIds[Index], "KodiItemId": KodiItemIds[Index], 'LibraryId': Item['LibraryId']})
 
             # Remove old Kodi video-db references
-            if ItemReferenced['KodiItemId'] and str(Item['KodiItemId']) != str(ItemReferenced['KodiItemId']) and str(Item['KodiFileId']) != str(ItemReferenced['KodiFileId']):
+            if ItemReferenced['KodiItemId'] and (str(Item['KodiItemId']) != str(ItemReferenced['KodiItemId']) or str(Item['KodiFileId']) != str(ItemReferenced['KodiFileId'])):
                 delete_ContentItem(ItemReferenced['KodiItemId'], ItemReferenced['KodiFileId'], ItemReferenced, SQLs, utils.EmbyTypeMapping[EmbyType], EmbyType)
 
                 if SQLs['video']: # video otherwise unsynced content e.g. specials, themes etc.
@@ -1553,7 +1668,7 @@ def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtist
                         SQLs['video'].delete_musicvideos(ItemReferenced['KodiItemId'], ItemReferenced['KodiFileId'])
 
         # Add references
-        ItemReferenced = Item.copy()
+        ItemReferenced = copy.Object(Item)
         ItemReferenced.update({'Id': EmbyId, 'MediaSources': [MediaSource]})
 
         if EmbyType == "Episode":
@@ -1565,7 +1680,7 @@ def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtist
             ItemReferenced['KodiFileId'] = SQLs["video"].create_entry_file()
             EmbyIdBackup = ItemReferenced['Id'] # workaround for Emby limitiation not unifying progress by version and not respecting subversion specific ItemId
             ItemReferenced['Id'] = Item['Id'] # workaround for Emby limitiation not unifying progress by version and not respecting subversion specific ItemId
-            set_path_filename(ItemReferenced, ServerId, MediaSource)
+            set_path_filename(ItemReferenced, Library.ServerData['ServerId'], MediaSource)
             ItemReferenced['Id'] = EmbyIdBackup # workaround for Emby limitiation not unifying progress by version and not respecting subversion specific ItemId
             ItemReferenced['KodiPathId'] = SQLs['video'].get_add_path(ItemReferenced['KodiPath'], "movies")
             SQLs["video"].add_bookmarks(ItemReferenced['KodiFileId'], MediaSource['KodiRunTimeTicks'], MediaSource['KodiChapters'])
@@ -1573,6 +1688,7 @@ def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtist
             SQLs["video"].common_db.add_artwork(ItemReferenced['KodiArtwork'], ItemReferenced['KodiFileId'], "videoversion")
             SQLs["video"].add_movie_version(Item['KodiItemId'], ItemReferenced['KodiFileId'], ItemReferenced['KodiPathId'], ItemReferenced['KodiFilename'], ItemReferenced['KodiDateCreated'], ItemReferenced['KodiStackedFilename'], MediaSource['Name'], "movie", "regular")
             SQLs['emby'].add_reference_movie(ItemReferenced['Id'], Item['LibraryId'], Item['KodiItemId'], ItemReferenced['KodiFileId'], ItemReferenced['PresentationUniqueKey'], MediaSource['Path'], ItemReferenced['KodiPathId'])
+            artworkcache.CacheNativeChapter(MediaSource.get('ChaptersNative', []), "Multiversion", ItemReferenced['KodiFullPath'])
 
             # Change default movie version to highest resolution (width)
             if utils.SyncHighestResolutionAsDefault:
@@ -1591,14 +1707,14 @@ def add_multiversion(Item, EmbyType, EmbyServer, SQLs, ServerId, EmbyMusicArtist
         if utils.DebugLog: xbmc.log(f"EMBY.core.common (DEBUG): Update default video version {Item['Id']} / {Item['KodiItemId']}", 1) # LOGDEBUG
         SQLs["video"].update_default_movieversion(Item['KodiItemId'], MovieDefault[2], MovieDefault[3], MovieDefault[4])
 
-def load_Item(ItemId, EmbyType, EmbyServer, WorkerName, LibraryId, SQLs):
+def load_Item(ItemId, EmbyType, Library, WorkerName, LibraryId, SQLs):
     if ItemId in CachedItemsMissing:
         if utils.DebugLog: xbmc.log(f"EMBY.core.common (DEBUG): {WorkerName} load missing data from cache: {EmbyType}/{LibraryId}/{ItemId}", 1) # LOGDEBUG
         Item = CachedItemsMissing[ItemId]
         Item['LibraryId'] = LibraryId
     else:
         if utils.DebugLog: xbmc.log(f"EMBY.core.common (DEBUG): {WorkerName} load missing data from Emby server: {EmbyType}/{LibraryId}/{ItemId}", 1) # LOGDEBUG
-        Item = EmbyServer.API.get_Item(ItemId, (EmbyType,), False, False, False) # Do not load userdata, as it's slow
+        Item = Library.API.get_Item(ItemId, (EmbyType,), False, False, False) # Do not load userdata, as it's slow
 
         if Item:
             Item['LibraryId'] = LibraryId
@@ -1699,7 +1815,7 @@ def get_Ids_MultiContent(IdsStr):
 
 def add_Ids_MultiContent(Ids, Id, Index):
     Ids[Index].append(str(Id))
-    IdsTemp = Ids.copy()
+    IdsTemp = copy.Object(Ids)
     IdsTemp[1] = ",".join(Ids[1])
     IdsTemp[0] = ",".join(Ids[0])
     IdsTemp = ";".join(IdsTemp)
@@ -1708,7 +1824,7 @@ def add_Ids_MultiContent(Ids, Id, Index):
 def del_Ids_MultiContent(Ids, Id, Index):
     SubIndex = Ids[Index].index(str(Id))
     del Ids[Index][SubIndex]
-    IdsTemp = Ids.copy()
+    IdsTemp = copy.Object(Ids)
     IdsTemp[1] = ",".join(Ids[1])
     IdsTemp[0] = ",".join(Ids[0])
     IdsTemp = ";".join(IdsTemp)

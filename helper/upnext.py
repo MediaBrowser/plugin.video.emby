@@ -9,47 +9,45 @@ import xbmc
 from helper import utils
 
 
-ADDON_ENABLED = "System.AddonIsEnabled(service.upnext)"
-ART_TEMPLATE = "http://127.0.0.1:57342/picture/{}/p-{}-0-{}-{}"
+ADDON_ENABLED = ("System.AddonIsEnabled(service.upnext) + "
+                 "System.AddonIsEnabled(plugin.video.emby-next-gen)")
+ART_TEMPLATE = "http://127.0.0.1:57342/picture/{}/p-{}-0-{}-{}--mime.{}"
 IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
+EMBY_ITEM_ID = re.compile(r"[0-9]{1,20}")
+ART_TAG_PATTERN = re.compile(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*")
 
 
-def dispatch(playing_item):
-    if len(playing_item) < 7 or str(playing_item[6]).lower() != "episode":
+def dispatch(playing_item, handoff, publish):
+    session_data = playing_item['EmbySessionData']
+    server = playing_item['EmbyServer']
+    if (playing_item['KodiType'] != "episode" or not server or not session_data.get("ItemId")
+            or utils.enableSkipCredits or not xbmc.getCondVisibility(ADDON_ENABLED)):
         return
 
-    if not xbmc.getCondVisibility(ADDON_ENABLED):
-        return
-
-    session_data = playing_item[0]
-    server = playing_item[4]
-
-    if not session_data or not server or not session_data.get("ItemId"):
-        return
-
-    utils.start_thread(
-        send_upnext,
-        (
-            server,
-            session_data["ItemId"],
-            session_data.get("RunTimeTicks"),
-            playing_item[3],
-        ),
-    )
+    runtime = session_data.get('RunTimeTicks')
+    credits = playing_item['CreditsPositionTicks']
+    if _notification_offset(runtime, credits) is not None:
+        utils.start_thread(send_upnext, (server, session_data['ItemId'], runtime, credits,
+                                         handoff, publish))
 
 
-def send_upnext(server, item_id, runtime_ticks, credits_ticks):
+def send_upnext(server, item_id, runtime_ticks, credits_ticks, handoff, publish):
     try:
-        return _send_upnext(server, item_id, runtime_ticks, credits_ticks)
+        return _send_upnext(server, item_id, runtime_ticks, credits_ticks, handoff, publish)
     except Exception:
         xbmc.log("EMBY.helper.upnext: Up Next integration failed", 2)
         return False
 
 
-def _send_upnext(server, item_id, runtime_ticks, credits_ticks):
+def _send_upnext(server, item_id, runtime_ticks, credits_ticks, handoff, publish):
+    offset = _notification_offset(runtime_ticks, credits_ticks)
+    if offset is None:
+        return False
+
     current = server.API.get_Item(item_id, ("Episode",), True, False, True)
 
-    if current.get("Type") != "Episode" or not current.get("SeriesId"):
+    if (current.get("Type") != "Episode" or not _valid_identifier(current.get("SeriesId"))
+            or str(current.get("Id")) != str(item_id)):
         return False
 
     episodes = server.API.get_Episodes(current["SeriesId"], current["Id"])
@@ -61,26 +59,23 @@ def _send_upnext(server, item_id, runtime_ticks, credits_ticks):
     server_id = server.ServerData["ServerId"]
     following_id = following.get("Id", "")
 
-    if not _valid_identifier(server_id) or not _valid_identifier(following_id):
+    if not _valid_identifier(server_id) or not EMBY_ITEM_ID.fullmatch(str(following_id)):
         return False
 
     payload = {
         "current_episode": _episode_info(current, server_id),
         "next_episode": _episode_info(following, server_id),
-        "play_url": (
-            "plugin://plugin.service.emby-next-gen/"
-            f"?{urlencode((('mode', 'play'), ('server', server_id), ('item', following_id)))}"
-        ),
+        "play_url": "plugin://plugin.video.emby-next-gen/?" + urlencode({
+            "mode": "play", "server": server_id, "item": following_id, "upnext": handoff,
+        }),
+        "notification_offset": offset,
     }
-    notification_time = _notification_time(runtime_ticks, credits_ticks)
-
-    if notification_time is not None:
-        payload["notification_time"] = notification_time
 
     encoded_payload = base64.b64encode(
         json.dumps(payload).encode("utf-8")
     ).decode("ascii")
-    xbmc.executeJSONRPC(
+    return publish(
+        str(server_id), str(following_id),
         json.dumps(
             {
                 "jsonrpc": "2.0",
@@ -92,9 +87,8 @@ def _send_upnext(server, item_id, runtime_ticks, credits_ticks):
                     "data": [encoded_payload],
                 },
             }
-        )
+        ),
     )
-    return True
 
 
 def _following_episode(episodes, current_id):
@@ -183,11 +177,13 @@ def _picture(server_id, item_id, art_kind, image_tag):
         not _valid_identifier(server_id)
         or not _valid_identifier(item_id)
         or art_kind not in ("p", "a", "l", "t", "B")
-        or not _valid_identifier(image_tag)
+        or not isinstance(image_tag, str)
+        or not ART_TAG_PATTERN.fullmatch(image_tag)
     ):
         return ""
 
-    return ART_TEMPLATE.format(server_id, item_id, art_kind, image_tag)
+    return ART_TEMPLATE.format(server_id, item_id, art_kind, image_tag,
+                               "png" if art_kind in ("a", "l") else "jpg")
 
 
 def _valid_identifier(value):
@@ -233,19 +229,13 @@ def _runtime(runtime_ticks):
     return int(runtime_ticks / 10_000_000)
 
 
-def _notification_time(runtime_ticks, credits_ticks):
+def _notification_offset(runtime_ticks, credits_ticks):
     runtime_ticks = _number(runtime_ticks)
     credits_ticks = _number(credits_ticks)
 
     if runtime_ticks <= 0 or credits_ticks <= 0 or credits_ticks >= runtime_ticks:
         return None
 
-    seconds = (runtime_ticks - credits_ticks) / 10_000_000
-
-    if seconds <= 0:
-        return None
-
-    if seconds.is_integer():
-        return int(seconds)
-
-    return seconds
+    # Up Next truncates seconds to int; round up so it never opens before credits.
+    seconds = math.ceil(credits_ticks / 10_000_000)
+    return seconds if seconds * 10_000_000 < runtime_ticks else None

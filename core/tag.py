@@ -3,21 +3,24 @@ from helper import utils
 from . import common
 
 class Tag:
-    def __init__(self, EmbyServer, SQLs):
-        self.EmbyServer = EmbyServer
+    def __init__(self, Library, SQLs):
+        self.Library = Library
         self.SQLs = SQLs
 
     def update_SQLs(self, SQLs): # When paused, databases are closed and re-opened -> Update database
         self.SQLs = SQLs
 
     def change(self, Item, IncrementalSync):
-        if not common.load_ExistingItem(Item, self.EmbyServer, self.SQLs["emby"], "Tag"):
+        if not common.load_ExistingItem(Item, self.Library, self.SQLs["emby"], "Tag"):
             return False
 
         if utils.DebugLog: xbmc.log(f"EMBY.core.tag (DEBUG): Process item: {Item['Name']}", 1) # DEBUG
-        common.set_Favorites_Artwork(Item, self.EmbyServer.ServerData['ServerId'])
+        common.set_Favorites_Artwork(Item, self.Library.ServerData['ServerId'])
 
         if Item['KodiItemId']: # existing item
+            if Item['Name'].endswith("(Favorites)"): # Skip existing item updates
+                return False
+
             if Item['Name'] == "--NO INFO--": # Skip injected items updates
                 self.SQLs["emby"].update_EmbyLibraryMapping(Item['Id'], Item['LibraryId'])
                 return False
@@ -42,7 +45,7 @@ class Tag:
 
             utils.notify_event("content_add", {"EmbyId": f"{Item['Id']}", "KodiId": f"{Item['KodiItemId']}", "KodiType": "tag"}, IncrementalSync)
 
-        common.download_SubnodeIcon(Item, self.EmbyServer.ServerData['ServerId']) # Download icon
+        common.download_SubnodeIcon(Item, self.Library.ServerData['ServerId']) # Download icon
         return not Item['UpdateItem']
 
     def remove(self, Item, IncrementalSync):
@@ -60,7 +63,7 @@ class Tag:
             elif utils.DebugLog:
                 xbmc.log(f"EMBY.core.tag (DEBUG): DELETE {TagName}: [{Item['KodiItemId']}] {Item['Id']}", 1) # LOGDEBUG
 
-            self.EmbyServer.Views.remove_synced_subnode(Item['Id'], Item['LibraryId'], "Tag", TagName) # Delete genre xml node
+            self.Library.Views.remove_synced_subnode(Item['Id'], Item['LibraryId'], "Tag", TagName) # Delete genre xml node
             utils.notify_event("content_remove", {"EmbyId": f"{Item['Id']}", "KodiId": f"{Item['KodiItemId']}", "KodiType": "tag"}, IncrementalSync)
 
     def userdata(self, Item, IncrementalSync, UpdateKodiFavorite):
@@ -95,10 +98,24 @@ class Tag:
             return
 
         if hasMovies or not IsFavorite:
-            utils.FavoriteQueue.put(((common.set_Favorites_Artwork_Overlay("Tag", "Movies", Item['Id'], self.EmbyServer.ServerData['ServerId'], Item['KodiArtwork']['favourite']), IsFavorite, f"videodb://movies/tags/{Item['KodiItemId']}/", Item['Name'].replace('"', "'"), "window", 10025),))
+            utils.FavoriteQueue.put(((common.set_Favorites_Artwork_Overlay("Tag", "Movies", Item['Id'], self.Library.ServerData['ServerId'], Item['KodiArtwork']['favourite']), IsFavorite, f"videodb://movies/tags/{Item['KodiItemId']}/", Item['Name'].replace('"', "'"), "window", 10025),))
 
         if hasTVShows or not IsFavorite:
-            utils.FavoriteQueue.put(((common.set_Favorites_Artwork_Overlay("Tag", "TV Shows", Item['Id'], self.EmbyServer.ServerData['ServerId'], Item['KodiArtwork']['favourite']), IsFavorite, f"videodb://tvshows/tags/{Item['KodiItemId']}/", Item['Name'].replace('"', "'"), "window", 10025),))
+            utils.FavoriteQueue.put(((common.set_Favorites_Artwork_Overlay("Tag", "TV Shows", Item['Id'], self.Library.ServerData['ServerId'], Item['KodiArtwork']['favourite']), IsFavorite, f"videodb://tvshows/tags/{Item['KodiItemId']}/", Item['Name'].replace('"', "'"), "window", 10025),))
 
         if hasMusicVideos or not IsFavorite:
-            utils.FavoriteQueue.put(((common.set_Favorites_Artwork_Overlay("Tag", "Musicvideos", Item['Id'], self.EmbyServer.ServerData['ServerId'], Item['KodiArtwork']['favourite']), IsFavorite, f"videodb://musicvideos/tags/{Item['KodiItemId']}/", Item['Name'].replace('"', "'"), "window", 10025),))
+            utils.FavoriteQueue.put(((common.set_Favorites_Artwork_Overlay("Tag", "Musicvideos", Item['Id'], self.Library.ServerData['ServerId'], Item['KodiArtwork']['favourite']), IsFavorite, f"videodb://musicvideos/tags/{Item['KodiItemId']}/", Item['Name'].replace('"', "'"), "window", 10025),))
+
+    def remove_taglink(self, KodiItemId, KodiType, TagName):
+        Delete, TagId = self.SQLs["video"].check_remaining_tag_links(KodiItemId, KodiType, TagName)
+
+        if not TagId:
+            return
+
+        if Delete:
+            TagData, LibraryId = self.SQLs["emby"].get_Data_by_KodiId_EmbyType(TagId, "Tag")
+
+            if TagData:
+                self.remove({'Id': TagData[0], 'LibraryId': LibraryId, 'KodiItemId': TagData[1], "Memo": TagData[3]}, False)
+        else:
+            self.SQLs["video"].delete_link_tag(TagId, KodiItemId, KodiType)

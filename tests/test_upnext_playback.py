@@ -1,4 +1,5 @@
 import importlib.util
+import base64
 import json
 from pathlib import Path
 import sys
@@ -6,6 +7,7 @@ import threading
 import types
 import unittest
 from unittest import mock
+from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,6 +83,7 @@ class PlaybackHarness:
     def __init__(self):
         self.playlists = [FakePlaylist(), FakePlaylist()]
         self.json_calls = []
+        self.resolved = []
         self.server = mock.Mock()
         self.server.ServerData = {
             "ServerId": "server-1",
@@ -88,6 +91,7 @@ class PlaybackHarness:
             "AccessToken": "secret-token",
         }
         self.server.EmbySession = []
+        self.server.library.SettingsLoaded = True
         self.server.API = mock.Mock()
         self.servers = TrackingServers({"server-1": self.server})
         self.db = mock.Mock()
@@ -121,7 +125,10 @@ class PlaybackHarness:
         spec.loader.exec_module(module)
         return module
 
-    def _send_json(self, payload, get_result=False):
+    def _send_json(self, method, params, get_result=False):
+        return self._execute_json(json.dumps({"method": method, "params": json.loads(params)}))
+
+    def _execute_json(self, payload):
         data = json.loads(payload)
         self.json_calls.append(data)
         method = data.get("method")
@@ -135,6 +142,10 @@ class PlaybackHarness:
             )
         elif method == "Playlist.Remove":
             self.playlists[params["playlistid"]].items.pop(params["position"])
+        elif method == "Playlist.GetItems":
+            return {"result": {"items": [{"file": item} for item in self.playlists[params["playlistid"]].items]}}
+        elif method == "JSONRPC.NotifyAll":
+            return {"result": "OK"}
 
         return {"result": {}}
 
@@ -153,8 +164,11 @@ class PlaybackHarness:
             Keyboard=lambda: mock.Mock(),
             log=mock.Mock(),
             executebuiltin=mock.Mock(),
+            executeJSONRPC=lambda payload: json.dumps(self._execute_json(payload)),
+            getCondVisibility=lambda _condition: True,
         )
         xbmcgui = self._module("xbmcgui", getCurrentWindowId=lambda: 12005)
+        xbmcplugin = self._module("xbmcplugin", setResolvedUrl=lambda *args: self.resolved.append(args))
         queue = self._module("helper.queue", Queue=FakeQueue)
         cache = self._module(
             "helper.cache",
@@ -171,6 +185,7 @@ class PlaybackHarness:
             KodiTypeMapping={"episode": "episode"},
             Playlists=self.playlists,
             EmbyServers=self.servers,
+            EmbyServersBan=set(),
             SendJson=self._send_json,
             SafeLock=lambda lock: lock,
             EmbyServerOnlineCondition=threading.Condition(),
@@ -184,10 +199,13 @@ class PlaybackHarness:
             ItemSkipUpdate=[],
             PauseSyncDuringPlayback=False,
             PauseSyncDuringPlaybackStateChange=False,
+            enableSkipCredits=False,
             skipintroembuarydesign=False,
             CustomDialogParameters=(),
             nodesreset=mock.Mock(),
             image_overlay=mock.Mock(return_value=(b"overlay-data", "image/png", "png")),
+            image_text_decode=lambda value: unquote(unquote(value)),
+            get_MimeType=lambda name: ("image/jpeg", name.rsplit('.', 1)[-1]),
             enableCoverArt=False,
             compressArt=False,
             ArtworkLimitations=False,
@@ -210,6 +228,7 @@ class PlaybackHarness:
         modules = {
             "xbmc": xbmc,
             "xbmcgui": xbmcgui,
+            "xbmcplugin": xbmcplugin,
             "helper.utils": utils,
             "helper.queue": queue,
             "helper.cache": cache,
@@ -240,8 +259,7 @@ class PlaybackHarness:
         self.playerops = self._load("helper.playerops", "helper/playerops.py")
         self._set_attribute(helper, "playerops", self.playerops)
 
-        upnext = self._module("helper.upnext", dispatch=mock.Mock())
-        self._replace_module("helper.upnext", upnext)
+        upnext = self._load("helper.upnext", "helper/upnext.py")
         self._set_attribute(helper, "upnext", upnext)
         self.player = self._load("helper.player", "helper/player.py")
         self._set_attribute(helper, "player", self.player)
@@ -277,9 +295,12 @@ class PlaybackHarness:
         self._set_attribute(hooks, "webservice", self.webservice)
         self.http = self._load("emby.http", "emby/http.py")
         self._set_attribute(emby, "http", self.http)
+        self.http_common = self._load("emby.http_common", "emby/http_common.py")
+        self._set_attribute(emby, "http_common", self.http_common)
         self.api = self._load("emby.api", "emby/api.py")
         self._set_attribute(emby, "api", self.api)
         self.utils = utils
+        self.utils.start_thread.reset_mock()
         self.pluginmenu = pluginmenu
 
     def close(self):
@@ -296,7 +317,7 @@ class PlaybackHarness:
                 sys.modules[name] = previous
 
     def handoff_query(self, query):
-        request = "EVENT service;1;?" + query
+        request = "EVENT video;1;?" + query
         client = FakeClient(
             request,
             lambda: setattr(self.webservice, "Running", False),
@@ -328,6 +349,106 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
             "plugin://plugin.service.emby-next-gen/"
             "?mode=play&server=server-1&item=2"
         )
+
+    def prepare_episode(self, filename="episode1.mkv", source="source-1", item="1"):
+        player = self.harness.player
+        player.PlayingItem = {
+            **player.PlayingItem,
+            "EmbySessionData": {"ItemId": item, "MediaSourceId": source,
+                                "RunTimeTicks": 550_000_000},
+            "EmbyServer": self.harness.server,
+            "KodiType": "episode",
+            "CreditsPositionTicks": 180_000_000,
+        }
+        self.harness.playerops.GetPlayerFilepath = lambda: filename
+        current = {"Id": item, "Type": "Episode", "SeriesId": "series"}
+        following = {"Id": "2", "Type": "Episode", "ImageTags": {"Primary": "image-tag"}}
+        self.harness.server.API.get_Item.return_value = current
+        self.harness.server.API.get_Episodes.return_value = [current, following]
+        player.start_upnext(filename)
+        work, args = self.harness.utils.start_thread.call_args.args
+        return lambda: work(*args)
+
+    def test_publishes_once_and_discards_lookup_for_replaced_source(self):
+        old_source = self.prepare_episode()
+        self.harness.player.start_upnext("episode1.mkv")
+        self.harness.utils.start_thread.assert_called_once()
+        new_source = self.prepare_episode("episode1-other-cut.mkv", "source-2")
+        self.assertFalse(old_source())
+        self.assertTrue(new_source())
+        self.assertEqual(len([c for c in self.harness.json_calls if c['method'] == 'JSONRPC.NotifyAll']), 1)
+
+    def test_stopped_playback_does_not_publish_pending_lookup(self):
+        work = self.prepare_episode()
+        player = self.harness.player
+        player.PlayingItem['EmbySessionData'] = {}
+        player.PlayItem = (101, 'episode')
+        player.PlayerEventsQueue.items = [
+            ("stop", '{"end":false,"item":{"id":101,"type":"episode"}}'), "QUIT",
+        ]
+        player.PlayerCommands()
+        self.assertFalse(work())
+        self.assertFalse(any(c['method'] == 'JSONRPC.NotifyAll' for c in self.harness.json_calls))
+
+    def test_manual_stop_invalidates_an_already_published_play_url(self):
+        self.assertTrue(self.prepare_episode()())
+        signal = self.harness.json_calls[-1]
+        payload = json.loads(base64.b64decode(signal['params']['data'][0]))
+        player = self.harness.player
+        player.PlayingItem['EmbySessionData'] = {}
+        player.PlayItem = (101, 'episode')
+        player.PlayerEventsQueue.items = [
+            ("stop", '{"end":false,"item":{"id":101,"type":"episode"}}'), "QUIT",
+        ]
+        player.PlayerCommands()
+        response = self.harness.handoff_query(urlsplit(payload['play_url']).query)
+        self.assertEqual(response.sent, [self.harness.webservice.sendNotFound])
+        self.assertEqual(self.harness.resolved, [])
+        self.harness.db.get_KodiId_by_EmbyId.assert_not_called()
+
+    def test_kodi_rejecting_signal_leaves_no_playback_handoff(self):
+        work = self.prepare_episode()
+        with mock.patch.object(self.harness.player.xbmc, 'executeJSONRPC', return_value='{"error":{"code":-32602}}') as rpc:
+            self.assertFalse(work())
+        envelope = json.loads(rpc.call_args.args[0])
+        payload = json.loads(base64.b64decode(envelope['params']['data'][0]))
+        result = self.harness.handoff_query(urlsplit(payload['play_url']).query)
+        self.assertEqual(result.sent, [self.harness.webservice.sendNotFound])
+        self.assertEqual(self.harness.resolved, [])
+
+    def test_actual_payload_artwork_resolves_the_full_tag(self):
+        self.assertTrue(self.prepare_episode()())
+        signal = self.harness.json_calls[-1]
+        data = json.loads(base64.b64decode(signal['params']['data'][0]))
+        self.harness.server.API.get_Image_Binary.return_value = (b"poster", "image/jpeg", "jpg")
+
+        result = self.harness.picture(urlsplit(data['next_episode']['art']['thumb']).path)
+        self.assertIn(b"\r\n\r\nposter", result.sent[0])
+        self.assert_credential_free(result.sent[0])
+        self.harness.server.API.get_Image_Binary.assert_called_once_with(
+            '2', 'Primary', '0', 'image-tag', False, 'jpg',
+        )
+
+    def test_watch_now_and_automatic_advance_resolve_actual_video_plugin_url_once(self):
+        for advance in (False, True):
+            with self.subTest(advance=advance):
+                self.harness.resolved.clear()
+                self.assertTrue(self.prepare_episode(source=f"source-{advance}")())
+                data = json.loads(base64.b64decode(self.harness.json_calls[-1]['params']['data'][0]))
+                url = urlsplit(data['play_url'])
+                self.assertEqual(url.netloc, 'plugin.video.emby-next-gen')
+                playlist = self.harness.playlists[1]
+                playlist.items = ["current", url.geturl(), "tail"]
+                playlist.position = 1 if advance else 0
+                target = mock.Mock()
+                with mock.patch.object(self.harness.player, 'load_KodiItem', return_value=target) as load:
+                    result = self.harness.handoff_query(url.query)
+                    self.assertEqual(result.sent, [self.harness.webservice.sendOK])
+                    self.assertEqual(self.harness.resolved, [(1, True, target)])
+                    load.assert_called_once_with('UpNext', 202, 'episode', None, 0)
+                    repeat = self.harness.handoff_query(url.query)
+                    self.assertEqual(repeat.sent, [self.harness.webservice.sendNotFound])
+                self.assertEqual(playlist.items, ["current", url.geturl(), "tail"])
 
     def test_automatic_advance_replaces_queued_url_without_losing_playlist_tail(self):
         playlist = self.harness.playlists[1]
@@ -367,6 +488,8 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
             "mode=play&item=2",
             "mode=play&server=server-1",
             "mode=play&server=server-1&item=2&unexpected=value",
+            "mode=play&server=server-1&item=not-an-emby-id",
+            "mode=play&server=server-1&item=" + "9" * 100,
             "mode=play&server=server-1&item=2%26mode%3Dnodesreset",
             "mode=play&server=server-1&item=2%3Dnodesreset",
             "mode=play&server=server-1&item=2%25nodesreset",
@@ -499,15 +622,15 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
 
     def test_authenticated_image_fetches_reject_redirects_before_second_request(self):
         api = object.__new__(self.harness.api.API)
-        api.EmbyServer = types.SimpleNamespace(http=mock.Mock())
-        api.EmbyServer.http.request.return_value = (302, {}, b"")
+        api.http = mock.Mock()
+        api.http.request.return_value = (302, {}, b"")
 
         api.get_Image_Binary("10", "Primary", "0", "aabbcc01", False)
 
-        api.EmbyServer.http.request.assert_called_once_with(
+        api.http.request.assert_called_once_with(
             "GET",
             "Items/10/Images/Primary/0",
-            {"EnableImageEnhancers": False, "tag": "aabbcc01"},
+            {"EnableImageEnhancers": False, "Format": "jpg", "tag": "aabbcc01"},
             {},
             True,
             "",
@@ -532,7 +655,7 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
         for location in redirect_locations:
             with self.subTest(location=location):
                 http = object.__new__(self.harness.http.HTTP)
-                http.EmbyServer = self.harness.server
+                http.ServerData = self.harness.server.ServerData
                 http.Connection = {
                     "MAIN": {
                         "Hostname": "emby.example",
@@ -542,10 +665,10 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
                 }
                 http.Response = {}
                 http.RequestBusy = {}
-                http.Requests_Counter = mock.Mock()
-                http.socket_open = mock.Mock(return_value=0)
-                http.socket_close = mock.Mock()
-                http.update_header = mock.Mock()
+                http.Common = mock.Mock()
+                http.Common.socket_open.return_value = 0
+                http.ResponseLock = threading.Lock()
+                http.ResponseCanceled = set()
                 sent_headers = []
 
                 def socket_request(*args):
@@ -563,9 +686,9 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
                 self.assertEqual(sent_headers, [credentials])
                 self.assertEqual(http.socket_request.call_count, 1)
                 self.assertEqual(http.Response["REQUESTIMAGE"], (302, {}, b""))
-                http.socket_close.assert_called_once_with("MAIN", True)
+                http.Common.socket_close.assert_called_once_with("MAIN")
 
-        http = object.__new__(self.harness.http.HTTP)
+        http = object.__new__(self.harness.http_common.HTTPCommon)
         redirected_socket = mock.Mock()
         http.Connection = {
             "MAIN": {
@@ -575,7 +698,7 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
                 "Port": 443,
             }
         }
-        http.socket_close("MAIN", True)
+        http.socket_close("MAIN")
         redirected_socket.send.assert_not_called()
         redirected_socket.close.assert_called_once_with()
 
@@ -660,16 +783,12 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
             "PositionTicks": 0,
             "RunTimeTicks": 1_800 * 10_000_000,
         }
-        self.harness.player.PlayingItem = [
-            session,
-            0,
-            0,
-            0,
-            self.harness.server,
-            1,
-            "episode",
-            "",
-        ]
+        self.harness.player.PlayingItem = {
+            **self.harness.player.PlayingItem,
+            "EmbySessionData": session,
+            "EmbyServer": self.harness.server,
+            "KodiType": "episode",
+        }
         self.harness.player.EmbyPlaying = True
         self.harness.player.PlayItem = (202, "episode")
         self.harness.player.PlayerEventsQueue.items = [
@@ -688,7 +807,7 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
         self.harness.player.PlayerCommands()
 
         self.harness.server.API.session_stop.assert_not_called()
-        self.assertEqual(self.harness.player.PlayingItem[0]["ItemId"], 2)
+        self.assertEqual(self.harness.player.PlayingItem["EmbySessionData"]["ItemId"], 2)
         self.assertEqual(self.harness.player.PlayItem, (202, "episode"))
         self.assertEqual(
             playlist.items,
