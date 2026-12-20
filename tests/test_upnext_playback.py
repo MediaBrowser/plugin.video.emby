@@ -423,6 +423,35 @@ class UpNextPlaybackIntegrationTests(unittest.TestCase):
                             signal = json.loads(base64.b64decode(h.json_calls[-1]['params']['data'][0]))
                             self.assertEqual(signal['notification_offset'], want)
 
+    def test_native_disc_paths_preserve_skip_markers_without_upnext(self):
+        h = self.harness
+        h.utils.KodiTypeMapping = {'episode': 'Episode'}
+        h.utils.EmbyTypeMapping = {'Episode': 'episode'}
+        h.utils.get_EmbyId_ServerId_by_Fake_KodiId = lambda _: (0, '')
+        h.player.cache.get_ItemByPath = lambda _: None
+        with sqlite3.connect(':memory:') as conn:
+            self.addCleanup(conn.close)
+            db = h._load('database.emby_db', 'database/emby_db.py').EmbyDatabase(conn.cursor())
+            db.init_EmbyDB()
+            conn.execute('INSERT INTO Episode (EmbyId, KodiId) VALUES (1, 101)')
+            conn.executemany('INSERT INTO MediaSources VALUES (1, ?, ?, ?, 0, ?, ?, ?)', (
+                ('dvd', '/test/episode-dvd', 'DVD', 20_000_000, 50_000_000, 180_000_000),
+                ('bluray', '/test/episode-bd', 'Blu-ray', 0, 0, 340_000_000),
+            ))
+            h.player.dbio.DBOpenRO = lambda *_: db
+            for path, want in (
+                ('/test/episode-dvd/VIDEO_TS/VIDEO_TS.IFO', ('dvd', 20_000_000, 50_000_000, 180_000_000)),
+                ('/test/episode-bd/BDMV/index.bdmv', ('bluray', 0, 0, 340_000_000)),
+                ('/test/missing/VIDEO_TS/VIDEO_TS.IFO', (None, 0, 0, 0)),
+            ):
+                with self.subTest(path=path):
+                    h.player.find_EmbyContent(path, 101, 'episode')
+                    queued = h.player.QueuedPlayingItem
+                    self.assertEqual((queued['EmbySessionData']['MediaSourceId'],
+                                      queued['IntroStartPositionTicks'],
+                                      queued['IntroEndPositionTicks'],
+                                      queued['CreditsPositionTicks']), want)
+
     def test_does_not_announce_a_different_episode_from_the_queued_successor(self):
         queue = ['episode1.mkv', 'episode3.mkv', 'episode2.mkv']
         self.assertFalse(self.prepare_episode(queue=queue)())

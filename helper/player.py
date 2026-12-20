@@ -1163,12 +1163,20 @@ def replace_playlist_listitem(ListItem, Path):
     load_queuePlayingItem()
 
 def native_episode_source(MediaSources, Path):
+    # Kodi opens the generated disc entry rather than the stored source folder.
+    DiscFolder = None
+    for Suffix in ('/video_ts/video_ts.ifo', '/bdmv/index.bdmv'):
+        if Path.lower().endswith(Suffix):
+            DiscFolder = Path[:-len(Suffix)].rstrip('/\\')
+            break
+
     Matched = {}
     for Source in MediaSources:
         SourcePath = Source.get('Path') or ''
         if SourcePath.startswith('\\\\'):
             SourcePath = 'smb://' + SourcePath[2:].replace('\\', '/').replace('//', '/')
-        if SourcePath and SourcePath == Path:
+        if SourcePath and (SourcePath == Path
+                           or (DiscFolder and SourcePath.rstrip('/\\') == DiscFolder)):
             if Matched:
                 return {}  # Kodi's path does not identify a unique source.
             Matched = Source
