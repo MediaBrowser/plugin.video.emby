@@ -1,3 +1,10 @@
+12.5.5
+=============
+New Emby Kodi published (https://mediabrowser.github.io/e4kng_kodi_repo/)
+fix favorite toggle
+
+
+
 12.5.4
 =============
 fix ParentLogo transperancy

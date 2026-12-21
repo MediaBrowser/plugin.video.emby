@@ -727,7 +727,7 @@ def update_Video(Library):
 
     for Index, VideoInfo in enumerate(VideoInfos, 1):
         if VideoInfo[0]:
-            VideoObject.set_favorite(VideoInfo[0], {"KodiItemId": VideoInfo[2], "Id": VideoInfo[3], "KodiFileId": VideoInfo[1]})
+            VideoObject.set_favorite(VideoInfo[0], {"KodiItemId": VideoInfo[1], "Id": VideoInfo[3], "KodiFileId": VideoInfo[2]})
 
         utils.update_ProgressBar("update_Video", Index / RecordsPercent, utils.Translate(33846), str(VideoInfo[1]))
 
@@ -747,7 +747,7 @@ def update_MusicVideo(Library):
 
     for Index, MusicVideoInfo in enumerate(MusicVideoInfos, 1):
         if MusicVideoInfo[0]:
-            MusicVideoObject.set_favorite(MusicVideoInfo[0], {"KodiItemId": MusicVideoInfo[2], "Id": MusicVideoInfo[3], "KodiFileId": MusicVideoInfo[1], "LibraryIds": MusicVideoInfo[4]})
+            MusicVideoObject.set_favorite(MusicVideoInfo[0], {"KodiItemId": MusicVideoInfo[1], "Id": MusicVideoInfo[3], "KodiFileId": MusicVideoInfo[2], "LibraryIds": MusicVideoInfo[4]})
 
         utils.update_ProgressBar("update_MusicVideo", Index / RecordsPercent, utils.Translate(33847), str(MusicVideoInfo[1]))
 

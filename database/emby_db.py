@@ -1706,9 +1706,9 @@ class EmbyDatabase:
         elif Table == "Season":
             self.cursor.execute("SELECT EmbyFavourite, KodiId, KodiParentId, EmbyId FROM Season")
         elif Table in ("Movie", "Episode", "Video"):
-            self.cursor.execute(f"SELECT EmbyFavourite, KodiFileId, KodiId, EmbyId FROM {Table}")
+            self.cursor.execute(f"SELECT EmbyFavourite, KodiId, KodiFileId, EmbyId FROM {Table}")
         elif Table == "MusicVideo":
-            self.cursor.execute(f"SELECT EmbyFavourite, KodiFileId, KodiId, EmbyId, LibraryIds FROM {Table}")
+            self.cursor.execute(f"SELECT EmbyFavourite, KodiId, KodiFileId, EmbyId, LibraryIds FROM {Table}")
         elif Table == "MusicGenre":
             self.cursor.execute(f"SELECT EmbyFavourite, KodiId, EmbyArtwork, EmbyId, LibraryIds FROM {Table}")
         elif Table == "Playlist":

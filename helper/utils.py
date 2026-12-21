@@ -47,6 +47,7 @@ UpcomingLastQueryTicks = 0
 RemoteMode = False
 ItemSkipUpdate = []
 MinimumVersion = "12.5.0"
+MinimumVersionXML = "12.5.5"
 CurrentServicePluginVersion = ""
 refreshskin = False
 device_name = "Kodi"
@@ -64,6 +65,7 @@ curltimeouts = 2
 backupPath = ""
 enablehttp2 = False
 MinimumSetup = ""
+MinimumSetupXML = ""
 autoclose = 5
 maxnodeitems = 25
 deviceName = "Kodi"
@@ -1266,6 +1268,7 @@ def InitSettings():
     load_settings('autoclose')
     load_settings('backupPath')
     load_settings('MinimumSetup')
+    load_settings('MinimumSetupXML')
     load_settings('CurrentServicePluginVersion')
     load_settings('deviceName')
     load_settings('syncdate')

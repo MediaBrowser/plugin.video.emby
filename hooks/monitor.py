@@ -522,6 +522,13 @@ def setup():
         if not xbmcvfs.exists(Destination):
             utils.copyFile("special://home/addons/plugin.service.emby-next-gen/resources/icon-animated.gif", Destination)
 
+    # Check xml updates
+    if utils.MinimumSetupXML != utils.MinimumVersionXML:
+        xmls.sources()
+        utils.set_settings('MinimumSetupXML', utils.MinimumVersionXML)
+        return False
+
+    # Check for database updates
     if utils.MinimumSetup == "OPENLIBRARY":
         utils.set_settings('MinimumSetup', utils.MinimumVersion)
         return "OPENLIBRARY"
@@ -597,7 +604,7 @@ def StartUp():
     if Ret == "stop":  # db upgrade declined
         webservice.close()
         xbmc.log("EMBY.hooks.monitor: [ DB upgrade declined, Shutdown Emby-next-gen ]", 3) # LOGERROR
-    elif not Ret:  # db reset required
+    elif not Ret:
         xbmc.log("EMBY.hooks.monitor: [ Modify settings, Kodi restart ]", 2) # LOGWARNING
         webservice.close()
         utils.restart_kodi()
