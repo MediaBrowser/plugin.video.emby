@@ -3,7 +3,7 @@ from . import utils
 
 
 # Create master lock compatible sources.
-# Also add the kodi.emby.tv source.
+# Also add the e4kng source.
 def get_Section(FileData, Id):
     PosStart = FileData.find(f"<{Id}>")
 
@@ -52,17 +52,22 @@ def sources():
     if not SectionData:
         SectionMain += '\n    <files>'
         SectionMain += '\n        <source>'
-        SectionMain += '\n            <name>kodi.emby.tv</name>'
-        SectionMain += '\n            <path pathversion="1">http://kodi.emby.tv</path>'
+        SectionMain += '\n            <name>e4kng</name>'
+        SectionMain += '\n            <path pathversion="1">https://MediaBrowser.github.io/e4kng_kodi_repo/</path>'
         SectionMain += '\n            <allowsharing>false</allowsharing>'
         SectionMain += '\n        </source>'
         SectionMain += '\n    </files>'
         Changed = True
     else:
-        if '<name>kodi.emby.tv</name>' not in SectionData:
+        if '<name>kodi.emby.tv</name>' in SectionData:
+            SectionData = SectionData.replace("<name>kodi.emby.tv</name>", "<name>e4kng</name>")
+            SectionData = SectionData.replace('<path pathversion="1">http://kodi.emby.tv</path>', '<path pathversion="1">https://MediaBrowser.github.io/e4kng_kodi_repo/</path>')
+            SectionMain = replace_Section("files", SectionData, SectionMain)
+            Changed = True
+        elif '<name>e4kng</name>' not in SectionData:
             SectionData += '\n        <source>'
-            SectionData += '\n            <name>kodi.emby.tv</name>'
-            SectionData += '\n            <path pathversion="1">http://kodi.emby.tv</path>'
+            SectionData += '\n            <name>e4kng</name>'
+            SectionData += '\n            <path pathversion="1">https://MediaBrowser.github.io/e4kng_kodi_repo/</path>'
             SectionData += '\n            <allowsharing>false</allowsharing>'
             SectionData += '\n        </source>'
             SectionMain = replace_Section("files", SectionData, SectionMain)
