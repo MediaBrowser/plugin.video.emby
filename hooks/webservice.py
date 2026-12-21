@@ -2,10 +2,12 @@ import threading
 from urllib.parse import parse_qsl
 import uuid
 import socket
+import re
 import xbmc
+import xbmcplugin
 from database import dbio
-from emby import metadata, httpcache
-from helper import utils, context, playerops, pluginmenu, player, xmls, queue
+from emby import metadata, httpcache, listitem
+from helper import utils, context, playerops, pluginmenu, player, xmls, queue, cache, upnext
 DefaultVideoSettings = xmls.load_defaultvideosettings()
 SubtitlesLanguageDefault = DefaultVideoSettings.get("SubtitlesLanguage", "").lower()
 SubtitleEnableDefault = DefaultVideoSettings.get('ShowSubtitles', False)
@@ -25,6 +27,8 @@ MaxWorkers = utils.WebserviceWorkers
 WorkerQueue = queue.Queue()
 AsyncCommandQueue = queue.Queue()
 DelayedContentCondition = threading.Condition(threading.Lock())
+IdentifierPattern = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+HandoffPattern = re.compile(r"[a-f0-9]{32}")
 xbmc.log(f"EMBY.hooks.webservice: Number of workers {MaxWorkers}", 1) # LOGINFO
 
 # Load binary files once
@@ -185,7 +189,12 @@ def worker_Query(WorkerNumber):  # thread by caller
         client.settimeout(None)
         data = client.recv(16384).decode()
         if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice: [ worker_Query/{WorkerNumber} ] Incoming Data: {data}", 1) # LOGDEBUG
-        IncomingData = data.split(' ')
+        IncomingData = data.split(' ', 1)
+
+        if len(IncomingData) != 2:
+            client.send(sendNotFound)
+            client.close()
+            continue
 
         if IncomingData[0] in ("PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "DELETE", "LOCK", "UNLOCK"): # webdav methodS, currently not supported
             client.send(sendHeadNotImplemented)
@@ -194,7 +203,7 @@ def worker_Query(WorkerNumber):  # thread by caller
 
         # events by event.py
         if IncomingData[0] == "EVENT":
-            args = IncomingData[1].split(";")
+            args = IncomingData[1].split(";", 2)
             if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): [ worker_Query/{WorkerNumber} ] {IncomingData[1]}", 1) # LOGDEBUG
 
             if args[1] == "specials":
@@ -367,14 +376,29 @@ def worker_Query(WorkerNumber):  # thread by caller
 
             # no delay
             params = args[2]
+            Query = params[1:]
+            if args[0] == 'video':
+                # The video sidecar joins Kodi's separate resume argv with ';'.
+                PluginQuery, Separator, ResumeArg = Query.partition(';')
+                if Separator and ResumeArg in ('resume:false', 'resume:true'):
+                    Query = PluginQuery
+            ParamPairs = parse_qsl(Query, keep_blank_values=True)
 
-            if params.endswith("/&reload="):
-                params = params[:-9]
-            elif params.endswith("/"):
-                params = params[:-1]
+            if ('mode', 'play') in ParamPairs:
+                params = get_play_params(Query, ParamPairs)
+                if not params:
+                    client.send(sendNotFound)
+                    client.close()
+                    continue
+            else:
+                if Query.endswith("/&reload="):
+                    Query = Query[:-9]
+                elif Query.endswith("/"):
+                    Query = Query[:-1]
+
+                params = dict(parse_qsl(Query))
 
             Handle = args[1]
-            params = dict(parse_qsl(params[1:]))
             mode = params.get('mode', "")
             ServerId = params.get('server', "")
 
@@ -432,9 +456,30 @@ def worker_Query(WorkerNumber):  # thread by caller
                 continue
 
             if mode == 'play':
+                ItemId = params['item']
+                Handoff = params.get('upnext')
+                if ServerId not in utils.EmbyServers:
+                    client.send(sendNotFound)
+                    client.close()
+                    continue
+
+                Server = utils.EmbyServers[ServerId]
+                if Handoff:
+                    Played = (args[0] == 'video' and Handle.isascii() and Handle.isdecimal()
+                              and resolve_upnext(int(Handle), ServerId, ItemId, Handoff, Server))
+                    client.send(sendOK if Played else sendNotFound)
+                    client.close()
+                    continue
+
                 client.send(sendOK)
                 client.close()
-                playerops.PlayEmby(True, (params.get('item'),), "PlayNow", -1, -1, utils.EmbyServers[ServerId].ServerData, utils.EmbyServers[ServerId].API, 0)
+                # Only the legacy integration URL was a queue placeholder.
+                Position = playerops.GetPlaylistPosition(1)
+                if Position >= 0:
+                    Items = playerops.GetPlaylistItems(1)
+                    if Position < len(Items) and Items[Position].get('file') == f'plugin://plugin.service.emby-next-gen/?{Query}':
+                        player.PlaylistRemoveItem = Position
+                playerops.PlayEmby(True, (ItemId,), "PlayNow", -1, -1, Server.ServerData, Server.API, 0)
                 if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: [ worker_Query/{WorkerNumber} ] event play", 1) # LOGDEBUG
                 continue
 
@@ -473,6 +518,7 @@ def worker_Query(WorkerNumber):  # thread by caller
             continue
 
         # Detect content type
+        IncomingData[1] = IncomingData[1].split(' ', 1)[0]
         isPicture = False
         isAudio = False
         isVideo = False
@@ -515,6 +561,54 @@ def worker_Query(WorkerNumber):  # thread by caller
         del IncomingData
 
     if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): THREAD: ---<[ worker_Query/{WorkerNumber} ] not running", 1) # LOGDEBUG
+
+def get_play_params(Query, ParamPairs):
+    if any(Char == ';' or Char.isspace() or ord(Char) < 32 or ord(Char) == 127 for Char in Query):
+        return None
+
+    Params = dict(ParamPairs)
+    Keys = {'mode', 'server', 'item'}
+    if 'upnext' in Params:
+        Keys.add('upnext')
+        if not HandoffPattern.fullmatch(Params['upnext']):
+            return None
+
+    if (len(ParamPairs) != len(Keys) or Params.keys() != Keys or Params['mode'] != 'play'
+            or not IdentifierPattern.fullmatch(Params['server'])
+            or not upnext.EMBY_ITEM_ID.fullmatch(Params['item'])):
+        return None
+
+    return Params
+
+
+def resolve_upnext(Handle, ServerId, ItemId, Handoff, Server):
+    if not player.upnext_target(ServerId, ItemId, Handoff):
+        return False
+
+    # Resolve the original playlist entry instead of starting a second Player.Open.
+    try:
+        EmbyDB = dbio.DBOpenRO(ServerId, 'UpNext')
+        try:
+            KodiId, KodiType = EmbyDB.get_KodiId_by_EmbyId(ItemId)
+        finally:
+            dbio.DBCloseRO(ServerId, 'UpNext')
+
+        if KodiId and KodiType == 'episode':
+            ListItem = player.load_KodiItem('UpNext', KodiId, KodiType, None, 0)
+        else:
+            Item = Server.API.get_Item(ItemId, ('Episode',), True, False, True)
+            if Item.get('Type') != 'Episode' or str(Item.get('Id')) != ItemId:
+                return False
+            listitem.set_ListItem(Item, ServerId)
+            cache.add_Item(Item, ServerId)
+            ListItem = Item.get('ListItem')
+
+        return bool(ListItem and player.upnext_target(
+            ServerId, ItemId, Handoff, lambda: xbmcplugin.setResolvedUrl(Handle, True, ListItem)))
+    except Exception:
+        xbmc.log('EMBY.hooks.webservice: Up Next playback resolution failed', 2)
+        return False
+
 
 def LoadISO(MetaData, client): # native content
     player.MultiselectionDone = True
@@ -629,6 +723,10 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
         client.send(sendNotFound)
         return
 
+    if isPicture and MetaData['ServerId'] not in utils.EmbyServers:
+        client.send(sendNotFound)
+        return
+
     MetaData['ETag'] = f'{str(uuid.uuid4()).replace("-", "")}{Payload[-5:]}'
 
     if MetaData['KodiType'] in ("movie", "episode", "musicvideo", "tvchannel", "video"):
@@ -651,18 +749,20 @@ def GetRequest(client, Payload, isDelayedContent, isPicture, isAudio, isVideo):
         if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): Load artwork: {Payload}", 1) # LOGDEBUG
 
         if not MetaData['Overlay']:
-            if utils.enableCoverArt:
-                Params = "&EnableImageEnhancers=True"
-            else:
-                Params = "&EnableImageEnhancers=False"
+            try:
+                ImageArgs = (MetaData['EmbyId'], MetaData['ImageType'], MetaData['ImageIndex'], MetaData['ImageTag'], False)
+                if MetaData['Format']:
+                    ImageArgs += (MetaData['Format'],)
+                BinaryData, ContentType, _ = utils.EmbyServers[MetaData['ServerId']].API.get_Image_Binary(*ImageArgs)
+            except Exception:
+                client.send(sendNotFound)
+                return
 
-            if MetaData['Format']:
-                Params += f"&Format={MetaData['Format']}"
-
-            client.send(f"HTTP/1.1 307 Temporary Redirect\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nLocation: {utils.EmbyServers[MetaData['ServerId']].ServerData['ServerUrl']}/emby/Items/{MetaData['EmbyId']}/Images/{MetaData['ImageType']}/{MetaData['ImageIndex']}?&api_key={utils.EmbyServers[MetaData['ServerId']].ServerData['AccessToken']}{Params}\r\nAccept-Ranges: none\r\nContent-Length: 0\r\n\r\n".encode())
-            return
-
-        BinaryData, ContentType, _ = utils.image_overlay(MetaData['ImageTag'], MetaData['ServerId'], MetaData['EmbyId'], MetaData['ImageType'], MetaData['ImageIndex'], MetaData['Overlay'])
+            if not BinaryData:
+                client.send(sendNotFound)
+                return
+        else:
+            BinaryData, ContentType, _ = utils.image_overlay(MetaData['ImageTag'], MetaData['ServerId'], MetaData['EmbyId'], MetaData['ImageType'], MetaData['ImageIndex'], MetaData['Overlay'])
         client.send(f"HTTP/1.1 200 OK\r\nServer: Emby-Next-Gen\r\nConnection: close\r\nContent-Length: {len(BinaryData)}\r\nContent-Type: {ContentType}\r\nAccept-Ranges: none\r\n\r\n".encode() + BinaryData)
         if utils.DebugLog: xbmc.log(f"EMBY.hooks.webservice (DEBUG): Loaded Delayed Content for {Payload}", 1) # LOGDEBUG
         return

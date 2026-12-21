@@ -638,7 +638,7 @@ class HTTP:
 
                 break
 
-    def request(self, Method, Handler, Params, RequestHeader, Binary, ConnectionString, BusyFunction, ConnectionId):
+    def request(self, Method, Handler, Params, RequestHeader, Binary, ConnectionString, BusyFunction, ConnectionId, FollowRedirects=True):
         CloseConnection = False
 
         # Set Ids
@@ -669,7 +669,7 @@ class HTTP:
 
         # Simple request
         if CloseConnection or not BusyFunction or not self.ThreadsRunning["QUEUEDREQUESTMAIN"] or not self.ThreadsRunning["QUEUEDREQUESTMAINFALLBACK"]:
-            self.send_request(Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, ConnectionId, RequestId)
+            self.send_request(Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, ConnectionId, RequestId, FollowRedirects)
             Data = self.Response[RequestId]
             del self.Response[RequestId]
             del self.RequestBusy[RequestId]
@@ -693,7 +693,7 @@ class HTTP:
                 self.Queues[f"QUEUEDREQUEST{ConnectionId}"] = queue.Queue()
                 utils.start_thread(self.queued_request, (ConnectionId,))
 
-            self.Queues[f"QUEUEDREQUEST{ConnectionId}"].put(((Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, RequestId),))
+            self.Queues[f"QUEUEDREQUEST{ConnectionId}"].put(((Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, RequestId, FollowRedirects),))
 
         # Check conditions while waiting for data -> BusyFunction
         while True:
@@ -750,11 +750,11 @@ class HTTP:
 
                 return
 
-            Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, RequestId = Incoming
+            Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, RequestId, FollowRedirects = Incoming
             if utils.DebugLog: xbmc.log(f"EMBY.emby.http: [ http ] Method: {Method} / Handler: {Handler} / Params: {Params} / Binary: {Binary} / ConnectionString: {ConnectionString} / CloseConnection: {CloseConnection} / RequestHeader: {RequestHeader}", 1) # LOGDEBUG
-            self.send_request(Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, ConnectionId, RequestId)
+            self.send_request(Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, ConnectionId, RequestId, FollowRedirects)
 
-    def send_request(self, Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, ConnectionId, RequestId):
+    def send_request(self, Method, Handler, Params, RequestHeader, Binary, ConnectionString, CloseConnection, ConnectionId, RequestId, FollowRedirects=True):
         if not ConnectionString:
             ConnectionString = self.ServerData['ServerUrl']
 
@@ -821,6 +821,11 @@ class HTTP:
 
             # Redirects
             if StatusCode in (301, 302, 303, 307, 308):
+                if not FollowRedirects:
+                    self.Common.socket_close(ConnectionId)
+                    self.Response[RequestId] = noData(StatusCode, {}, Binary)
+                    break
+
                 LocationHeader = Header.get("location", "")
 
                 if not LocationHeader:

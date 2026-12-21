@@ -91,8 +91,8 @@ class HTTPCommon:
             xbmc.log(f"EMBY.emby.http (DEBUG): self.HTTP.ThreadsRunning: {self.HTTP.ThreadsRunning}", 1) # LOGDEBUG
             xbmc.log(f"EMBY.emby.http (DEBUG): self.WebsocketRunning[0]: {self.WebsocketRunning[0]}", 1) # LOGDEBUG
 
-    def request(self, Method, Handler, Params, RequestHeader, Binary, ConnectionString, BusyFunction, ConnectionId):
-        return self.HTTP.request(Method, Handler, Params, RequestHeader, Binary, ConnectionString, BusyFunction, ConnectionId)
+    def request(self, Method, Handler, Params, RequestHeader, Binary, ConnectionString, BusyFunction, ConnectionId, FollowRedirects=True):
+        return self.HTTP.request(Method, Handler, Params, RequestHeader, Binary, ConnectionString, BusyFunction, ConnectionId, FollowRedirects)
 
     def Ping(self):
         if utils.DebugLog: xbmc.log(f"EMBY.emby.http (DEBUG): THREAD: --->[ Ping {self.ServerData['ServerId']} ]", 1) # LOGDEBUG

@@ -769,12 +769,12 @@ class API:
 
         if UserImage:
             Params["Format"] = "original"
-            _, Header, Payload = self.http.request("GET", f"Users/{Id}/Images/{ImageType}", Params, {}, True, "", None, "")
+            _, Header, Payload = self.http.request("GET", f"Users/{Id}/Images/{ImageType}", Params, {}, True, "", None, "", False)
         else:
             if ImageTag:
                 Params["tag"] = ImageTag
 
-            _, Header, Payload = self.http.request("GET", f"Items/{Id}/Images/{ImageType}/{ImageIndex}", Params, {}, True, "", None, "")
+            _, Header, Payload = self.http.request("GET", f"Items/{Id}/Images/{ImageType}/{ImageIndex}", Params, {}, True, "", None, "", False)
 
         if 'content-type' in Header:
             ContentType = Header['content-type']
@@ -1015,6 +1015,11 @@ class API:
             return Payload['Items']
 
         return []
+
+    def get_Episodes(self, SeriesId, AdjacentTo):
+        Params = {'UserId': self.ServerData['UserId'], 'AdjacentTo': AdjacentTo, 'Fields': self.get_Fields("episode", False, False, True), 'EnableImages': True, 'EnableUserData': True}
+        _, _, Payload = self.http.request("GET", f"Shows/{SeriesId}/Episodes", Params, {}, False, "", None, "")
+        return Payload.get('Items', [])
 
     def get_NextUp(self, ParentId):
         _, _, Payload = self.http.request("GET", "Shows/NextUp", {'UserId': self.ServerData['UserId'], 'ParentId': ParentId, 'Fields': self.get_Fields("episode", False, True, True), 'EnableImages': True, 'EnableUserData': True, 'LegacyNextUp': True}, {}, False, "", None, "")
